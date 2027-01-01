@@ -19,9 +19,9 @@
 
 """Notches: where to cut a tube end so it fits against what it lands on.
 
-The tube's path is expected to run to the centerline of the tube it
-meets, or through the top of its landing. The notch is then always inside the cut length, and a template can
-be lined up with the square-cut end of the tube.
+The tube's path is expected to run to the centerline of the tube it meets,
+or through the top of its landing. The notch is then always inside the cut
+length, and a template can be lined up with the square-cut end of the tube.
 """
 
 from __future__ import annotations
