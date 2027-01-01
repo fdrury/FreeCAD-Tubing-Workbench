@@ -17,7 +17,11 @@
 # License along with this program. If not, see
 # <https://www.gnu.org/licenses/>.
 
-"""Run the tests that need no window: freecadcmd tests/run_headless.py"""
+"""Run the tests that need no window: freecadcmd tests/run_headless.py
+
+Set TUBING_TESTS to run only some, by class or test name, for example
+"Paths,Objects.test_exports".
+"""
 
 import os
 import sys
@@ -28,7 +32,10 @@ sys.path[:0] = [HERE, os.path.dirname(HERE)]
 
 import test_tubing  # noqa: E402
 
-result = unittest.TextTestRunner(stream=sys.stdout, verbosity=2).run(
-    unittest.defaultTestLoader.loadTestsFromModule(test_tubing))
+loader = unittest.defaultTestLoader
+names = [n.strip() for n in os.environ.get("TUBING_TESTS", "").split(",") if n.strip()]
+suite = (loader.loadTestsFromNames(names, test_tubing) if names
+         else loader.loadTestsFromModule(test_tubing))
+result = unittest.TextTestRunner(stream=sys.stdout, verbosity=2).run(suite)
 sys.stdout.flush()
 os._exit(0 if result.wasSuccessful() else 1)
