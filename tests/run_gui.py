@@ -17,7 +17,10 @@
 # License along with this program. If not, see
 # <https://www.gnu.org/licenses/>.
 
-"""Run the toolbar tests in a FreeCAD window: freecad tests/run_gui.py"""
+"""Run the toolbar tests in a FreeCAD window: freecad tests/run_gui.py
+
+Set TUBING_TESTS to run only some, for example "Commands.test_exports".
+"""
 
 import os
 import sys
@@ -34,8 +37,11 @@ def run():
     ok = False
     try:
         import test_gui
-        ok = unittest.TextTestRunner(stream=stream, verbosity=2).run(
-            unittest.defaultTestLoader.loadTestsFromModule(test_gui)).wasSuccessful()
+        loader = unittest.defaultTestLoader
+        names = [n.strip() for n in os.environ.get("TUBING_TESTS", "").split(",") if n.strip()]
+        suite = (loader.loadTestsFromNames(names, test_gui) if names
+                 else loader.loadTestsFromModule(test_gui))
+        ok = unittest.TextTestRunner(stream=stream, verbosity=2).run(suite).wasSuccessful()
     finally:
         if stream:
             stream.flush()

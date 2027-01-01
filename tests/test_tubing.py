@@ -27,7 +27,7 @@ import FreeCAD
 import Part
 from FreeCAD import Vector as V
 
-from tubing import bend, cage, die, export, gusset, landing, mirror, notch, path, tube
+from tubing import bend, cage, die, export, gusset, landing, mirror, notch, path, plate, tube
 
 CLR = 139.7
 ARC90 = math.pi / 2 * CLR
@@ -292,6 +292,35 @@ class Notches(unittest.TestCase):
         self.assertEqual(self.notch(self.layout((100, 0, 0), (400, 0, 0)), main), [])
 
 
+class Plates(unittest.TestCase):
+    SQUARE = [V(0, 0, 0), V(100, 0, 0), V(100, 100, 0), V(0, 100, 0)]
+
+    def test_rounding_and_area(self):
+        p = plate.Plate(self.SQUARE, [10, 0, 10, 0], 3)
+        self.assertAlmostEqual(p.area(), 1e4 - 2 * (100 - math.pi * 25), 6)
+        self.assertAlmostEqual(p.solid().Volume, 3 * p.area(), 6)
+
+    def test_flared_hole(self):
+        p = plate.Plate(self.SQUARE, [0] * 4, 2, (V(50, 50, 0), 30, 5))
+        solid = p.solid()
+        self.assertAlmostEqual(solid.BoundBox.ZMin, 0, 6)
+        self.assertAlmostEqual(solid.BoundBox.ZMax, 7, 6)
+        self.assertFalse(solid.isInside(V(50 + 14.9, 50, 5), 1e-6, True))
+        self.assertTrue(solid.isInside(V(50 + 15.1, 50, 5), 1e-6, True))
+        # The flare is as thick as the plate, measured square to itself.
+        across = Part.makeLine(V(50 + 14.5, 50, 1), V(50 + 20.5, 50, 7))
+        self.assertAlmostEqual(across.common(solid).Length, 2, 6)
+
+    def test_rejections(self):
+        for text, radii, hole in (("corner radius", [60] * 4, None),
+                                  ("at most 96.0", [0] * 4, (V(50, 50, 0), 97, 0)),
+                                  ("flare", [0] * 4, (V(50, 50, 0), 20, 1))):
+            with self.assertRaisesRegex(plate.PlateError, text):
+                plate.Plate(self.SQUARE, radii, 2, hole)
+        with self.assertRaises(plate.PlateError):
+            plate.Plate(self.SQUARE[::-1], [0] * 4, 2)
+
+
 class Objects(unittest.TestCase):
     def setUp(self):
         self.doc = FreeCAD.newDocument("TubingTest")
@@ -341,6 +370,13 @@ class Objects(unittest.TestCase):
             setattr(t, prop, good)
             self.doc.recompute()
             self.assertTrue(t.isValid(), prop)
+
+    def test_dragged_tube_returns_to_its_path(self):
+        t = self.l_tube()
+        center = t.Shape.BoundBox.Center
+        t.Placement.Base = V(0, 0, 300)
+        self.doc.recompute()
+        self.assertLess((t.Shape.BoundBox.Center - center).Length, 1e-6)
 
     def test_deleted_path(self):
         t = self.l_tube()
@@ -397,6 +433,75 @@ class Objects(unittest.TestCase):
         d.CenterlineRadius = 145
         self.doc.recompute()
         self.assertAlmostEqual(t.Bends[0]["clr_mm"], 145, 6)
+
+    def gusset(self, a, b, **props):
+        """A gusset between two paths, checked against the real tubes."""
+        tubes = [tube.create(self.doc, path=self.path(*p)) for p in (a, b)]
+        g = gusset.create(self.doc, *tubes)
+        for name, value in props.items():
+            setattr(g, name, value)
+        self.doc.recompute()
+        self.assertTrue(g.isValid() and g.Shape.isValid())
+        for t, leg in zip(tubes, (g.LegA, g.LegB)):
+            self.assertLess(g.Shape.common(t.Shape).Volume, 1e-3)
+            self.assertLess(g.Shape.distToShape(t.Shape)[0], 1e-4)
+            # One edge face as long as the leg lies against the tube.
+            size = float(g.Thickness) * (float(leg) - float(g.CornerRelief))
+            legs = [f for f in g.Shape.Faces if abs(f.Area - size) < 1e-3]
+            self.assertLess(min(f.distToShape(t.Shape)[0] for f in legs), 1e-4)
+        return g, tubes
+
+    def test_gusset_sits_on_the_tubes(self):
+        g, _ = self.gusset(((0, 0, 0), (500, 0, 0)), ((0, 0, 0), (0, 400, 0)))
+        box = g.Shape.BoundBox
+        r = 22.225
+        for got, want in ((box.XMin, r), (box.YMin, r), (box.XMax, r + 76.2),
+                          (box.YMax, r + 76.2), (box.ZMin, -1.143), (box.ZMax, 1.143)):
+            self.assertAlmostEqual(got, want, 4)
+        self.assertAlmostEqual(float(g.JointAngle), 90, 6)
+
+    def test_gusset_does_not_care_how_paths_are_drawn(self):
+        a, b = ((0, 0, 0), (500, 0, 0)), ((0, 0, 0), (200, 400, 100))
+        centers = [self.gusset(p, q)[0].Shape.CenterOfMass
+                   for p in (a, a[::-1]) for q in (b, b[::-1])]
+        for c in centers[1:]:
+            self.assertLess((c - centers[0]).Length, 1e-6)
+
+    def test_gusset_corners_of_a_branch(self):
+        main, branch = ((0, -500, 0), (0, 500, 0)), ((0, 0, 0), (400, 300, 0))
+        g, _ = self.gusset(main, branch)
+        self.assertAlmostEqual(float(g.JointAngle), 53.130, 3)
+        g, tubes = self.gusset(main, branch, Corner=2)
+        self.assertAlmostEqual(float(g.JointAngle), 126.870, 3)
+        self.assertEqual(len(gusset.corners_between(*tubes)), 2)
+        g.Corner = 3
+        self.doc.recompute()
+        self.assertFalse(g.isValid())
+        self.assertTrue(g.Shape.isNull())
+
+    def test_gusset_on_bent_and_offset_tubes(self):
+        hoop = ((-600, 0, 0), (-600, 0, 1150), (600, 0, 1150), (600, 0, 0))
+        g, _ = self.gusset(hoop, ((-600, 0, 700), (-600, 800, 300), (-600, 1200, 0)))
+        self.assertLess(g.Shape.CenterOfMass.x, -599)
+        self.gusset(hoop, ((0, 0, 1150), (-600, 0, 400)), HoleDiameter=20, FlareHeight=4)
+        self.gusset(((0, 0, 0), (500, 0, 0)), ((0, 0, 6), (0, 400, 6)),
+                    TipWidth=0, CornerRadius=0)
+
+    def test_gusset_rejections(self):
+        def tubes(a, b):
+            return [tube.layout(tube.create(self.doc, path=self.path(*p))) for p in (a, b)]
+
+        x = ((0, 0, 0), (500, 0, 0))
+        for text, other in (("parallel", ((0, 0, 0), (500, 50, 0))),
+                            ("do not meet", ((0, 0, 60), (0, 400, 60))),
+                            ("do not meet", ((0, 200, 0), (0, 400, 0)))):
+            with self.assertRaisesRegex(gusset.GussetError, text):
+                a, b = tubes(x, other)
+                gusset.corners(a, 22, b, 22)
+        a, b = tubes(x, ((0, 0, 0), (0, 400, 0)))
+        corner, = gusset.corners(a, 22, b, 22)
+        with self.assertRaisesRegex(plate.PlateError, "there is 478.0 mm"):
+            gusset.plate(corner, 480, 50, 10, 5, 5, 2)
 
     def test_mirror_follows_its_source(self):
         t = tube.create(self.doc, path=self.path(
@@ -498,10 +603,9 @@ class Objects(unittest.TestCase):
             self.assertAlmostEqual(t.Bends[0]["clr_mm"], 138, 6)
 
     def test_unfinished_objects_fail_visibly(self):
-        a, b = self.l_tube(), self.l_tube()
-        for obj in (gusset.create(self.doc, a, b), landing.create(self.doc, tube=a)):
-            self.assertFalse(obj.isValid(), obj.Name)
-            self.assertTrue(obj.Shape.isNull())
+        obj = landing.create(self.doc, tube=self.l_tube())
+        self.assertFalse(obj.isValid())
+        self.assertTrue(obj.Shape.isNull())
 
     def test_exports(self):
         t = self.l_tube()

@@ -42,12 +42,13 @@ The Landing object owns:
 import FreeCAD
 import Part
 
-from tubing.gusset import (
-    CORNER_MODES, CORNERS_NONE,
-    DIMPLE_PROFILES, DIMPLE_ROUNDED,
-)
 from tubing.workbench import icon_path
 
+
+CORNERS_NONE = "None"
+CORNER_MODES = [CORNERS_NONE, "FreeCorners", "AllCorners"]
+DIMPLE_ROUNDED = "Rounded"
+DIMPLE_PROFILES = [DIMPLE_ROUNDED, "Flat45"]
 
 KIND_PLATE = "Plate"
 KIND_BOX = "Box"

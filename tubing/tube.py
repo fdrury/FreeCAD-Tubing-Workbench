@@ -110,6 +110,7 @@ class Tube:
         # Clear first: a tube that fails must not keep an old shape or
         # length that no longer matches its properties.
         obj.Shape = Part.Shape()
+        obj.Placement = FreeCAD.Placement()  # a tube stays on its path
         obj.DevelopedLength = 0.0
         obj.BendTable = []
         obj.Bends = []
