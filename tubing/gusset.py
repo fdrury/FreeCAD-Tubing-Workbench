@@ -33,6 +33,8 @@ A gusset is parametric:
 import FreeCAD
 import Part
 
+from tubing.workbench import icon_path
+
 
 ANCHOR_TUBE_TUBE = "TubeTube"
 ANCHOR_TUBE_SURFACE = "TubeSurface"
@@ -100,26 +102,28 @@ class Gusset:
         obj.addProperty("App::PropertyString", "Material", "Plate",
                         "Plate material spec").Material = "1020 sheet"
 
-        obj.addProperty("App::PropertyLength", "FlatArea", "Output",
+        obj.addProperty("App::PropertyArea", "FlatArea", "Output",
                         "Surface area, one side")
         obj.setEditorMode("FlatArea", 1)
+        self.onChanged(obj, "AnchorKind")
 
     # --- lifecycle --------------------------------------------------------
 
     def onChanged(self, obj, prop):
-        if prop == "AnchorKind":
+        # FlatArea is added last; before that the object is half built.
+        if prop == "AnchorKind" and hasattr(obj, "FlatArea"):
             kind = obj.AnchorKind
             obj.setEditorMode("TubeB", 0 if kind == ANCHOR_TUBE_TUBE else 2)
             obj.setEditorMode("Surface", 0 if kind == ANCHOR_TUBE_SURFACE else 2)
 
     def execute(self, obj):
+        # Clear first so a failed build cannot keep an outdated plate.
+        obj.Shape = Part.Shape()
+        obj.FlatArea = 0.0
         shape = self._build_shape(obj)
         if shape is not None:
             obj.Shape = shape
-            try:
-                obj.FlatArea = shape.Area / 2.0  # both faces; report one side
-            except Exception:
-                pass
+            obj.FlatArea = shape.Volume / float(obj.Thickness)
 
     # --- geometry ---------------------------------------------------------
 
@@ -258,7 +262,7 @@ def _triangle_with_fillet(points, radius):
         Part.makeLine(points[i], points[(i + 1) % 3]) for i in range(3)
     ]
     if radius > 0:
-        raise NotImplementedError(
+        raise RuntimeError(
             f"Free-edge fillet not yet implemented (radius={radius})"
         )
     return Part.Wire(edges)
@@ -272,7 +276,7 @@ def _punch_lightening_hole(face, diameter, points):
     """
     if diameter <= 0:
         return face
-    raise NotImplementedError(
+    raise RuntimeError(
         f"Lightening hole geometry not yet implemented "
         f"(diameter={diameter}, corners={points})"
     )
@@ -291,7 +295,7 @@ def _apply_corner_cutouts(face, points, mode, radius):
     """
     if mode == CORNERS_NONE or radius <= 0:
         return face
-    raise NotImplementedError(
+    raise RuntimeError(
         f"Corner cutouts mode={mode!r} not yet implemented "
         f"(radius={radius}, corners={points})"
     )
@@ -312,7 +316,7 @@ def _apply_dimple(solid, face, normal, thickness, dimple):
     where (u, v) is the 2D placement within the gusset plane,
     measured from the centroid of the triangle.
     """
-    raise NotImplementedError(
+    raise RuntimeError(
         f"Dimple die geometry not yet implemented "
         f"(dimple={dimple}, plate_thickness={thickness}, "
         f"face={face}, normal={normal}, solid={solid})"
@@ -329,11 +333,7 @@ class ViewProviderGusset:
         self.Object = vobj.Object
 
     def getIcon(self):
-        import os
-        return os.path.join(
-            FreeCAD.getUserAppDataDir(), "Mod", "Tubing",
-            "tubing", "resources", "icons", "gusset.svg",
-        )
+        return icon_path("gusset.svg")
 
     def __getstate__(self):
         return None

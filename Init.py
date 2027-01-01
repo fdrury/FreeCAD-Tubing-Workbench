@@ -17,10 +17,4 @@
 # License along with this program. If not, see
 # <https://www.gnu.org/licenses/>.
 
-import os
-import FreeCAD
-
-TUBING_DIR = os.path.dirname(__file__)
-TUBING_ICONS = os.path.join(TUBING_DIR, "tubing", "resources", "icons")
-
-FreeCAD.__unit_test__ = FreeCAD.__unit_test__ if hasattr(FreeCAD, "__unit_test__") else []
+# Nothing to set up without the GUI; see InitGui.py.

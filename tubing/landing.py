@@ -40,11 +40,13 @@ The Landing object owns:
 """
 
 import FreeCAD
+import Part
 
 from tubing.gusset import (
     CORNER_MODES, CORNERS_NONE,
     DIMPLE_PROFILES, DIMPLE_ROUNDED,
 )
+from tubing.workbench import icon_path
 
 
 KIND_PLATE = "Plate"
@@ -120,7 +122,7 @@ class Landing:
                         "Material spec").Material = "1020"
 
         # Convenience output
-        obj.addProperty("App::PropertyLength", "Footprint", "Output",
+        obj.addProperty("App::PropertyArea", "Footprint", "Output",
                         "Footprint area on chassis (one side)")
         obj.setEditorMode("Footprint", 1)
 
@@ -129,10 +131,12 @@ class Landing:
     # --- lifecycle -------------------------------------------------------
 
     def onChanged(self, obj, prop):
-        if prop == "Kind":
+        # Footprint is added last; before that the object is half built.
+        if prop == "Kind" and hasattr(obj, "Footprint"):
             self._update_editor_modes(obj)
 
     def execute(self, obj):
+        obj.Shape = Part.Shape()
         if obj.Kind == KIND_PLATE:
             shape = self._build_plate(obj)
         elif obj.Kind == KIND_BOX:
@@ -168,7 +172,7 @@ class Landing:
         #      then extrude PlateThickness along the surface normal.
         #   4. Apply corner cutouts, dimples, lightening holes via the
         #      shared helpers in gusset.py.
-        raise NotImplementedError(
+        raise RuntimeError(
             "Landing plate geometry not yet implemented "
             f"(tube={obj.Tube}, surface={obj.ChassisSurface}, "
             f"L={float(obj.PlateLength)}, W={float(obj.PlateWidth)}, "
@@ -176,14 +180,14 @@ class Landing:
         )
 
     def _build_box(self, obj):
-        raise NotImplementedError(
+        raise RuntimeError(
             "Landing box geometry not yet implemented "
             f"(h={float(obj.StandoffHeight)}, wall={float(obj.StandoffWall)}, "
             f"capped={obj.StandoffCappedTop}/{obj.StandoffCappedBottom})"
         )
 
     def _build_block(self, obj):
-        raise NotImplementedError(
+        raise RuntimeError(
             "Landing block geometry not yet implemented "
             f"(h={float(obj.StandoffHeight)}, L={float(obj.StandoffLength)}, "
             f"W={float(obj.StandoffWidth)})"
@@ -198,11 +202,7 @@ class ViewProviderLanding:
         self.Object = vobj.Object
 
     def getIcon(self):
-        import os
-        return os.path.join(
-            FreeCAD.getUserAppDataDir(), "Mod", "Tubing",
-            "tubing", "resources", "icons", "landing.svg",
-        )
+        return icon_path("landing.svg")
 
     def __getstate__(self):
         return None

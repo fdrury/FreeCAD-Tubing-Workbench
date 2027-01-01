@@ -34,6 +34,9 @@ or cutsheet output.
 - Geometry helpers that are reused across objects (corner cutouts,
   dimple dies, lightening holes) live in `tubing/gusset.py` for now;
   if the list grows, we'll spin out `tubing/features.py`.
+- `tubing/path.py` turns a sketch or wire into straights and bends.
+- Commands that do not work yet stay in `UNFINISHED` in
+  `tubing/workbench.py`, off the toolbar.
 - Bend math lives in `tubing/bend.py`. All angles in degrees at the
   module boundary; convert to radians internally.
 - FreeCAD's command API uses PascalCase (`Activated`, `GetResources`,
@@ -41,15 +44,20 @@ or cutsheet output.
 
 ### Testing
 
-There is no automated test rig yet. For now:
-- Load the workbench in a fresh FreeCAD session.
-- Walk through the toolbar in order: cage, tube, bend, gusset,
-  landing, export.
-- Confirm the model recomputes without exceptions and that property
-  changes propagate.
+Tests live in `tests/` and run inside FreeCAD. Each command exits
+non-zero on failure:
 
-When test infrastructure lands it will sit under `tests/` and use
-FreeCAD's headless runner.
+- `freecadcmd tests/run_headless.py` covers the math, paths, objects and
+  exports.
+- `freecad tests/run_gui.py` opens a FreeCAD window, drives the toolbar
+  commands, and closes it. The workbench must be installed as above.
+
+On Windows both programs are in `C:\Program Files\FreeCAD <version>\bin`.
+`freecad` has no console there, so set `TUBING_TEST_LOG` to a file path to
+capture its results.
+
+In `execute()`, never raise `NotImplementedError`: FreeCAD silently
+ignores it and marks the object valid. Raise `RuntimeError` instead.
 
 ## License
 

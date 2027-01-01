@@ -17,29 +17,27 @@
 # License along with this program. If not, see
 # <https://www.gnu.org/licenses/>.
 
-import os
-import FreeCAD
 import FreeCADGui
 
 
 class TubingWorkbench(FreeCADGui.Workbench):
-    from tubing import workbench as _wb_mod  # noqa: E402
+    # FreeCAD runs this file with exec(): __file__ is not defined, and names
+    # imported at the top of the file are not visible in this class body.
+    from tubing.workbench import icon_path
 
     MenuText = "Tubing"
     ToolTip = "Parametric tubing for roll cages and tubular frames"
-    Icon = os.path.join(
-        os.path.dirname(__file__), "tubing", "resources", "icons", "workbench.svg"
-    )
+    Icon = icon_path("workbench.svg")
 
     def Initialize(self):
-        from tubing import commands  # registers commands on import
+        from tubing import commands  # noqa: F401  registers commands on import
         from tubing.workbench import TOOLBAR, MENU
 
         self.appendToolbar("Tubing", TOOLBAR)
         self.appendMenu("Tubing", MENU)
 
     def Activated(self):
-        FreeCAD.Console.PrintMessage("Tubing workbench activated.\n")
+        return
 
     def Deactivated(self):
         # Required by FreeCAD's Workbench API. No teardown needed:

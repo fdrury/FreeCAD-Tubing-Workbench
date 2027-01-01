@@ -17,19 +17,31 @@
 # License along with this program. If not, see
 # <https://www.gnu.org/licenses/>.
 
+import os
+
+ICONS_DIR = os.path.join(os.path.dirname(__file__), "resources", "icons")
+
 TOOLBAR = [
     "Tubing_CreateCage",
     "Tubing_CreateTube",
-    "Tubing_AddBend",
+    "Tubing_ExportCutsheet",
+    "Tubing_ExportBenderTemplate",
+]
+
+MENU = list(TOOLBAR)
+
+# Written but not registered, because they do not do what their names
+# say yet. Move a command into TOOLBAR once it works.
+UNFINISHED = [
     "Tubing_SetSymmetry",
     "Tubing_MirrorTube",
     "Tubing_CreateGusset",
     "Tubing_AddDimpleDie",
     "Tubing_CreateLanding",
     "Tubing_SetLandingKind",
-    "Tubing_ExportCutsheet",
-    "Tubing_ExportBenderTemplate",
     "Tubing_ExportNotchTemplate",
 ]
 
-MENU = list(TOOLBAR)
+
+def icon_path(name):
+    return os.path.join(ICONS_DIR, name)

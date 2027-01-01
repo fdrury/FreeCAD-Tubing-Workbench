@@ -17,23 +17,19 @@
 # License along with this program. If not, see
 # <https://www.gnu.org/licenses/>.
 
-import os
+from contextlib import contextmanager
 
 import FreeCAD
 import FreeCADGui
+from PySide import QtGui
 
 from tubing import tube as tube_mod
 from tubing import cage as cage_mod
-from tubing import bend as bend_mod
+from tubing import export as export_mod
 from tubing import gusset as gusset_mod
 from tubing import landing as landing_mod
-
-
-ICONS_DIR = os.path.join(os.path.dirname(__file__), "resources", "icons")
-
-
-def _icon(name):
-    return os.path.join(ICONS_DIR, name)
+from tubing import path as path_mod
+from tubing.workbench import TOOLBAR, icon_path
 
 
 def _active_doc():
@@ -43,30 +39,66 @@ def _active_doc():
     return doc
 
 
+def _selected(proxy_name):
+    return [o for o in FreeCADGui.Selection.getSelection()
+            if type(getattr(o, "Proxy", None)).__name__ == proxy_name]
+
+
 def _selected_cage():
-    sel = FreeCADGui.Selection.getSelection()
-    for o in sel:
-        if getattr(o, "Proxy", None).__class__.__name__ == "Cage":
-            return o
-    return None
+    return next(iter(_selected("Cage")), None)
 
 
 def _selected_tube():
-    sel = FreeCADGui.Selection.getSelection()
-    for o in sel:
-        if getattr(o, "Proxy", None).__class__.__name__ == "Tube":
-            return o
-    return None
+    return next(iter(_selected("Tube")), None)
+
+
+@contextmanager
+def _transaction(doc, name):
+    """Make everything inside one step in Edit > Undo."""
+    doc.openTransaction(name)
+    try:
+        yield
+    except Exception:
+        doc.abortTransaction()
+        raise
+    doc.commitTransaction()
+
+
+def _tell(message):
+    """Show a problem where the user will see it; the report view may be closed."""
+    FreeCAD.Console.PrintError(message + "\n")
+    QtGui.QMessageBox.warning(FreeCADGui.getMainWindow(), "Tubing", message)
+
+
+def _ask_filename(title, default, filters):
+    name, _ = QtGui.QFileDialog.getSaveFileName(
+        FreeCADGui.getMainWindow(), title, default, filters)
+    return name
+
+
+def _export(tubes, title, default, filters, writer):
+    try:
+        export_mod.check(tubes)
+        filename = _ask_filename(title, default, filters)
+        if not filename:
+            return
+        writer(filename, tubes)
+    except (export_mod.ExportError, OSError) as e:
+        _tell(str(e))
+        return
+    FreeCAD.Console.PrintMessage(f"Wrote {filename}\n")
 
 
 class CreateCage:
     def GetResources(self):
-        return {"Pixmap": _icon("cage.svg"),
+        return {"Pixmap": icon_path("cage.svg"),
                 "MenuText": "Create Cage",
-                "ToolTip": "Create a new Cage to group tubes and host symmetry"}
+                "ToolTip": "Create a Cage: a group of tubes with shared default sizes"}
 
     def Activated(self):
-        cage_mod.create(_active_doc())
+        doc = _active_doc()
+        with _transaction(doc, "Create Cage"):
+            cage_mod.create(doc)
 
     def IsActive(self):
         return True
@@ -74,45 +106,82 @@ class CreateCage:
 
 class CreateTube:
     def GetResources(self):
-        return {"Pixmap": _icon("tube.svg"),
+        return {"Pixmap": icon_path("tube.svg"),
                 "MenuText": "Create Tube",
-                "ToolTip": "Create a Tube from the selected sketch/wire"}
+                "ToolTip": "Create a Tube along each selected sketch or wire. "
+                           "Select a Cage as well to use its sizes and add the Tube to it"}
 
     def Activated(self):
-        sel = FreeCADGui.Selection.getSelection()
-        path = sel[0] if sel else None
-        t = tube_mod.create(_active_doc(), path=path)
         cage = _selected_cage()
-        if cage is not None:
-            cage.Tubes = list(cage.Tubes) + [t]
+        paths = [o for o in FreeCADGui.Selection.getSelection() if o is not cage]
+        if not paths:
+            _tell("Select a sketch or wire for the tube to follow.")
+            return
+        try:
+            for path in paths:
+                path_mod.check(path_mod.edges_of(path))
+        except path_mod.PathError as e:
+            _tell(f"Cannot use {path.Label} as a tube path: {e}.")
+            return
+        doc = paths[0].Document
+        if any(o.Document is not doc for o in paths + ([cage] if cage else [])):
+            _tell("Select objects from one document only.")
+            return
+
+        with _transaction(doc, "Create Tube"):
+            tubes = [tube_mod.create(doc, path=p, cage=cage) for p in paths]
+        bad = [t.Label for t in tubes if not t.isValid()]
+        if bad:
+            _tell(f"{', '.join(bad)} does not fit its path. The report view says why; "
+                  "try a smaller Bend Radius.")
 
     def IsActive(self):
         return FreeCAD.ActiveDocument is not None
 
 
-class AddBend:
+class ExportCutsheet:
     def GetResources(self):
-        return {"Pixmap": _icon("bend.svg"),
-                "MenuText": "Add Bend",
-                "ToolTip": "Append a bend to the selected tube's bend list"}
+        return {"Pixmap": icon_path("cutsheet.svg"),
+                "MenuText": "Export Cutsheet",
+                "ToolTip": "Write a CSV of cut length, OD, wall and material "
+                           "for every tube in the document"}
 
     def Activated(self):
-        t = _selected_tube()
-        if t is None:
-            FreeCAD.Console.PrintError("Select a Tube first.\n")
-            return
-        bends = list(t.Bends)
-        bends.append({"station": 0.0, "angle_deg": 45.0, "rotation_deg": 0.0})
-        t.Bends = bends
-        t.Document.recompute()
+        doc = FreeCAD.ActiveDocument
+        doc.recompute()
+        _export([o for o in doc.Objects if export_mod.is_tube(o)],
+                "Export Cutsheet", "cutsheet.csv", "CSV (*.csv)",
+                export_mod.write_cutsheet)
+
+    def IsActive(self):
+        return FreeCAD.ActiveDocument is not None
+
+
+class ExportBenderTemplate:
+    def GetResources(self):
+        return {"Pixmap": icon_path("bender.svg"),
+                "MenuText": "Export Bender Sheet",
+                "ToolTip": "Write a printable sheet of bend marks, angles and "
+                           "rolls for the selected tubes"}
+
+    def Activated(self):
+        FreeCAD.ActiveDocument.recompute()
+        _export(_selected("Tube"),
+                "Export Bender Sheet", "bender_sheet.html",
+                "Printable page (*.html);;CSV (*.csv)",
+                export_mod.write_bender_sheet)
 
     def IsActive(self):
         return _selected_tube() is not None
 
 
+# --- unfinished -----------------------------------------------------------
+# Not registered; see UNFINISHED in workbench.py. Before one is enabled its
+# edits also need to go through _transaction().
+
 class SetSymmetry:
     def GetResources(self):
-        return {"Pixmap": _icon("symmetry.svg"),
+        return {"Pixmap": icon_path("symmetry.svg"),
                 "MenuText": "Configure Symmetry",
                 "ToolTip": "Set the symmetry mode and plane on the selected Cage"}
 
@@ -137,7 +206,7 @@ class SetSymmetry:
 
 class MirrorTube:
     def GetResources(self):
-        return {"Pixmap": _icon("mirror.svg"),
+        return {"Pixmap": icon_path("mirror.svg"),
                 "MenuText": "Mirror Tube",
                 "ToolTip": "Force a mirror of the selected tube using its Cage's plane"}
 
@@ -153,63 +222,9 @@ class MirrorTube:
         return _selected_tube() is not None
 
 
-class ExportCutsheet:
-    def GetResources(self):
-        return {"Pixmap": _icon("cutsheet.svg"),
-                "MenuText": "Export Cutsheet",
-                "ToolTip": "Write CSV of stock lengths, OD, wall, material"}
-
-    def Activated(self):
-        doc = FreeCAD.ActiveDocument
-        if doc is None:
-            return
-        rows = []
-        for o in doc.Objects:
-            if getattr(o, "Proxy", None).__class__.__name__ == "Tube":
-                rows.append({
-                    "label": o.Label,
-                    "od_mm": float(o.OuterDiameter),
-                    "wall_mm": float(o.WallThickness),
-                    "clr_mm": float(o.BendRadius),
-                    "cut_length_mm": float(o.DevelopedLength),
-                    "bends": len(o.Bends),
-                    "material": o.Material,
-                })
-        FreeCAD.Console.PrintMessage(f"Cutsheet rows: {rows}\n")
-        # TODO: write CSV via QFileDialog.
-
-    def IsActive(self):
-        return FreeCAD.ActiveDocument is not None
-
-
-class ExportBenderTemplate:
-    def GetResources(self):
-        return {"Pixmap": _icon("bender.svg"),
-                "MenuText": "Export Bender Template",
-                "ToolTip": "Print per-bend distance/rotation/angle for the selected tube"}
-
-    def Activated(self):
-        t = _selected_tube()
-        if t is None or not t.Bends:
-            return
-        # Real impl extracts straight segments from the path geometry.
-        segs = [50.0] * (len(t.Bends) + 1)
-        instr = bend_mod.bender_template(
-            t.Bends, segs,
-            clr=float(t.BendRadius),
-            t=float(t.WallThickness),
-            k=float(t.KFactor),
-        )
-        FreeCAD.Console.PrintMessage(f"Bender template: {instr}\n")
-        # TODO: render to PDF via Qt printer.
-
-    def IsActive(self):
-        return _selected_tube() is not None
-
-
 class CreateGusset:
     def GetResources(self):
-        return {"Pixmap": _icon("gusset.svg"),
+        return {"Pixmap": icon_path("gusset.svg"),
                 "MenuText": "Create Gusset",
                 "ToolTip": "Create a gusset between two selected tubes, "
                            "or between a tube and a selected face/mesh face"}
@@ -248,7 +263,7 @@ class CreateGusset:
 
 class AddDimpleDie:
     def GetResources(self):
-        return {"Pixmap": _icon("dimple.svg"),
+        return {"Pixmap": icon_path("dimple.svg"),
                 "MenuText": "Add Dimple Die",
                 "ToolTip": "Append a dimple to the selected gusset"}
 
@@ -276,7 +291,7 @@ class AddDimpleDie:
 
 class CreateLanding:
     def GetResources(self):
-        return {"Pixmap": _icon("landing.svg"),
+        return {"Pixmap": icon_path("landing.svg"),
                 "MenuText": "Create Landing",
                 "ToolTip": "Create a landing plate/box/block under the "
                            "selected tube on the selected chassis surface"}
@@ -306,7 +321,7 @@ class CreateLanding:
 
 class SetLandingKind:
     def GetResources(self):
-        return {"Pixmap": _icon("landing.svg"),
+        return {"Pixmap": icon_path("landing.svg"),
                 "MenuText": "Cycle Landing Kind",
                 "ToolTip": "Cycle the selected Landing through Plate / Box / Block"}
 
@@ -328,7 +343,7 @@ class SetLandingKind:
 
 class ExportNotchTemplate:
     def GetResources(self):
-        return {"Pixmap": _icon("notch.svg"),
+        return {"Pixmap": icon_path("notch.svg"),
                 "MenuText": "Export Notch Template",
                 "ToolTip": "Export wrap-around fish-mouth template for selected joint"}
 
@@ -343,19 +358,24 @@ class ExportNotchTemplate:
         return FreeCAD.ActiveDocument is not None
 
 
+COMMANDS = {
+    "Tubing_CreateCage": CreateCage,
+    "Tubing_CreateTube": CreateTube,
+    "Tubing_ExportCutsheet": ExportCutsheet,
+    "Tubing_ExportBenderTemplate": ExportBenderTemplate,
+    "Tubing_SetSymmetry": SetSymmetry,
+    "Tubing_MirrorTube": MirrorTube,
+    "Tubing_CreateGusset": CreateGusset,
+    "Tubing_AddDimpleDie": AddDimpleDie,
+    "Tubing_CreateLanding": CreateLanding,
+    "Tubing_SetLandingKind": SetLandingKind,
+    "Tubing_ExportNotchTemplate": ExportNotchTemplate,
+}
+
+
 def register():
-    FreeCADGui.addCommand("Tubing_CreateCage", CreateCage())
-    FreeCADGui.addCommand("Tubing_CreateTube", CreateTube())
-    FreeCADGui.addCommand("Tubing_AddBend", AddBend())
-    FreeCADGui.addCommand("Tubing_SetSymmetry", SetSymmetry())
-    FreeCADGui.addCommand("Tubing_MirrorTube", MirrorTube())
-    FreeCADGui.addCommand("Tubing_CreateGusset", CreateGusset())
-    FreeCADGui.addCommand("Tubing_AddDimpleDie", AddDimpleDie())
-    FreeCADGui.addCommand("Tubing_CreateLanding", CreateLanding())
-    FreeCADGui.addCommand("Tubing_SetLandingKind", SetLandingKind())
-    FreeCADGui.addCommand("Tubing_ExportCutsheet", ExportCutsheet())
-    FreeCADGui.addCommand("Tubing_ExportBenderTemplate", ExportBenderTemplate())
-    FreeCADGui.addCommand("Tubing_ExportNotchTemplate", ExportNotchTemplate())
+    for name in TOOLBAR:
+        FreeCADGui.addCommand(name, COMMANDS[name]())
 
 
 register()

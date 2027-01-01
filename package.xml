@@ -3,8 +3,8 @@
   <name>Tubing</name>
   <description>
     Parametric tubing for roll cages, frames, and tubular structures.
-    Bend tables, cutsheet export, bender templates, fish-mouth notch
-    templates, and configurable mirror-plane symmetry.
+    Bent tubes from a sketch or wire, with cut lengths, a cutsheet
+    export, and a printable bender sheet.
   </description>
   <version>0.0.1</version>
   <date>2026-05-21</date>
@@ -16,16 +16,16 @@
   <content>
     <workbench gui="true">
       <classname>TubingWorkbench</classname>
-      <subdirectory>tubing</subdirectory>
+      <subdirectory>./</subdirectory>
       <description>Tubing workbench.</description>
       <icon>tubing/resources/icons/workbench.svg</icon>
     </workbench>
   </content>
 
-  <depend condition="$version &gt;= '0.21'">freecad</depend>
-  <depend>Part</depend>
-  <depend>Draft</depend>
-  <depend>Sketcher</depend>
+  <freecadmin>0.21.0</freecadmin>
+  <depend type="internal">Part</depend>
+  <depend type="internal">Draft</depend>
+  <depend type="internal">Sketcher</depend>
 
   <tag>tubing</tag>
   <tag>roll cage</tag>

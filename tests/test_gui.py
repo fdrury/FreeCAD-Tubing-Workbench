@@ -1,0 +1,126 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# Copyright (C) 2026 Fred Drury <drury@ieee.org>
+#
+# This file is part of the FreeCAD Tubing Workbench.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Lesser General Public License as
+# published by the Free Software Foundation, either version 2.1 of the
+# License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+# Lesser General Public License for more details.
+#
+# You should have received a copy of the GNU Lesser General Public
+# License along with this program. If not, see
+# <https://www.gnu.org/licenses/>.
+
+"""Drives the real toolbar commands. Run through run_gui.py."""
+
+import os
+import tempfile
+import unittest
+
+import FreeCAD
+import FreeCADGui
+import Part
+from FreeCAD import Vector as V
+
+
+class Commands(unittest.TestCase):
+    def setUp(self):
+        FreeCADGui.activateWorkbench("TubingWorkbench")
+        from tubing import commands
+        self.commands = commands
+        self.messages = []
+        self.filename = ""
+        self.saved = commands._tell, commands._ask_filename
+        # Real dialogs would wait for a click.
+        commands._tell = self.messages.append
+        commands._ask_filename = lambda *args: self.filename
+        self.doc = FreeCAD.newDocument("TubingGui")
+        self.doc.UndoMode = 1
+
+    def tearDown(self):
+        self.commands._tell, self.commands._ask_filename = self.saved
+        FreeCAD.closeDocument(self.doc.Name)
+
+    def run_with(self, command, *selection):
+        FreeCADGui.Selection.clearSelection()
+        for obj in selection:
+            FreeCADGui.Selection.addSelection(obj)
+        FreeCADGui.runCommand(command)
+
+    def sketch(self):
+        s = self.doc.addObject("Sketcher::SketchObject", "Sketch")
+        s.addGeometry(Part.LineSegment(V(0, 0, 0), V(500, 0, 0)))
+        s.addGeometry(Part.LineSegment(V(500, 0, 0), V(500, 400, 0)))
+        self.doc.recompute()
+        return s
+
+    def names(self, prefix):
+        return [o.Name for o in self.doc.Objects if o.Name.startswith(prefix)]
+
+    def test_only_finished_commands_are_registered(self):
+        from tubing.workbench import TOOLBAR, UNFINISHED
+        registered = {c for c in FreeCADGui.listCommands() if c.startswith("Tubing_")}
+        self.assertEqual(registered, set(TOOLBAR))
+        self.assertEqual(set(self.commands.COMMANDS), set(TOOLBAR) | set(UNFINISHED))
+
+    def test_icons_exist(self):
+        for name in self.commands.TOOLBAR:
+            icon = self.commands.COMMANDS[name]().GetResources()["Pixmap"]
+            self.assertTrue(os.path.isfile(icon), icon)
+
+    def test_cage_and_sketch_in_either_order(self):
+        self.run_with("Tubing_CreateCage")
+        cage, s = self.doc.Cage, self.sketch()
+        self.run_with("Tubing_CreateTube", cage, s)
+        self.run_with("Tubing_CreateTube", s, cage)
+        self.assertEqual(len(cage.Group), 2)
+        for t in cage.Group:
+            self.assertEqual(t.Path.Name, s.Name)
+            self.assertTrue(t.isValid())
+        self.assertEqual(self.messages, [])
+
+    def test_bad_selections_create_nothing(self):
+        box = self.doc.addObject("Part::Box", "Box")
+        self.doc.recompute()
+        self.run_with("Tubing_CreateCage")
+        for selection in ([], [self.doc.Cage], [box], [self.sketch(), box]):
+            self.messages.clear()
+            self.run_with("Tubing_CreateTube", *selection)
+            self.assertEqual(len(self.messages), 1)
+            self.assertEqual(self.names("Tube"), [])
+
+    def test_each_command_is_one_undo_step(self):
+        s = self.sketch()
+        self.doc.clearUndos()
+        self.run_with("Tubing_CreateCage")
+        self.run_with("Tubing_CreateTube", s, self.doc.Cage)
+        self.assertEqual(self.doc.UndoNames, ["Create Tube", "Create Cage"])
+        self.doc.undo()
+        self.assertEqual((self.names("Tube"), self.names("Cage")), ([], ["Cage"]))
+        self.doc.redo()
+        self.assertEqual([o.Name for o in self.doc.Cage.Group], ["Tube"])
+        self.doc.undo()
+        self.doc.undo()
+        self.assertEqual((self.names("Cage"), self.names("Sketch")), ([], ["Sketch"]))
+
+    def test_exports(self):
+        self.run_with("Tubing_ExportCutsheet")
+        self.assertEqual(len(self.messages), 1)
+        self.messages.clear()
+        self.run_with("Tubing_CreateTube", self.sketch())
+        with tempfile.TemporaryDirectory() as folder:
+            for command, name in (("Tubing_ExportCutsheet", "c.csv"),
+                                  ("Tubing_ExportBenderTemplate", "b.html")):
+                self.filename = os.path.join(folder, name)
+                self.run_with(command, self.doc.Tube)
+                self.assertGreater(os.path.getsize(self.filename), 0)
+            self.assertEqual(self.messages, [])
+            self.filename = folder  # a folder cannot be written as a file
+            self.run_with("Tubing_ExportCutsheet")
+            self.assertEqual(len(self.messages), 1)

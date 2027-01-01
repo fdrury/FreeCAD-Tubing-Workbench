@@ -19,6 +19,8 @@
 
 import FreeCAD
 
+from tubing.workbench import icon_path
+
 
 SYMMETRY_NONE = "None"
 SYMMETRY_PLANE = "Plane"
@@ -33,10 +35,13 @@ PLANE_CHOICES = [PLANE_YZ, PLANE_XZ, PLANE_XY, PLANE_CUSTOM]
 
 
 class Cage:
-    """Group of tubes with a user-configurable symmetry rule.
+    """Group of tubes that share default sizes.
 
-    Symmetry mode determines whether and how the cage auto-mirrors
-    its source tubes:
+    Member tubes are the group's own children (obj.Group).
+
+    The symmetry properties describe how the cage will mirror its
+    tubes. Mirroring is not implemented yet, so the mode defaults to
+    None and any other mode prints a warning:
 
       None       no mirroring; tubes are independent
       Plane      mirror source tubes across one plane (typical cage)
@@ -51,8 +56,6 @@ class Cage:
     def __init__(self, obj):
         obj.Proxy = self
 
-        obj.addProperty("App::PropertyLinkList", "Tubes", "Cage",
-                        "Member tubes (source tubes only; mirrors live on the cage)")
         obj.addProperty("App::PropertyLength", "DefaultOuterDiameter", "Cage",
                         "Default OD for new tubes added to this cage").DefaultOuterDiameter = "1.75 in"
         obj.addProperty("App::PropertyLength", "DefaultWallThickness", "Cage",
@@ -63,7 +66,7 @@ class Cage:
         obj.addProperty("App::PropertyEnumeration", "SymmetryMode", "Symmetry",
                         "None / Plane / MultiPlane")
         obj.SymmetryMode = SYMMETRY_MODES
-        obj.SymmetryMode = SYMMETRY_PLANE
+        obj.SymmetryMode = SYMMETRY_NONE
 
         obj.addProperty("App::PropertyEnumeration", "SymmetryPlane", "Symmetry",
                         "Mirror plane (Custom uses SymmetryPlaneLink)")
@@ -75,35 +78,10 @@ class Cage:
         obj.addProperty("App::PropertyLinkList", "ExtraSymmetryPlanes", "Symmetry",
                         "Additional planes for MultiPlane mode")
 
-        obj.addProperty("App::PropertyBool", "AutoRebuildMirrors", "Symmetry",
-                        "Regenerate mirror tubes on every recompute").AutoRebuildMirrors = True
-
-        obj.addProperty("App::PropertyLinkList", "_MirrorTubes", "Symmetry",
-                        "Internal: generated mirror tubes")
-        obj.setEditorMode("_MirrorTubes", 2)  # hidden
-
     def execute(self, obj):
-        if not obj.AutoRebuildMirrors or obj.SymmetryMode == SYMMETRY_NONE:
-            return
-        self._rebuild_mirrors(obj)
-
-    def onChanged(self, obj, prop):
-        if prop in ("Tubes", "SymmetryMode", "SymmetryPlane",
-                    "SymmetryPlaneLink", "ExtraSymmetryPlanes"):
-            if getattr(obj, "AutoRebuildMirrors", False):
-                self._rebuild_mirrors(obj)
-
-    def _rebuild_mirrors(self, obj):
-        # Placeholder: real implementation will:
-        #   1. Resolve symmetry plane(s) to FreeCAD.Placement transforms.
-        #   2. For each source tube with MirrorEligible == True, ensure
-        #      a mirrored Tube exists in _MirrorTubes whose Path is a
-        #      Draft.mirror of the source Path (or a parametric clone).
-        #   3. Remove stale mirrors whose source is gone.
-        FreeCAD.Console.PrintMessage(
-            f"Cage._rebuild_mirrors stub: mode={obj.SymmetryMode}, "
-            f"plane={obj.SymmetryPlane}\n"
-        )
+        if obj.SymmetryMode != SYMMETRY_NONE:
+            FreeCAD.Console.PrintWarning(
+                f"{obj.Label}: symmetry is not implemented yet; no tubes were mirrored.\n")
 
     def resolve_symmetry_planes(self, obj):
         """Return list of FreeCAD.Placement reflections active on this cage."""
@@ -141,11 +119,7 @@ class ViewProviderCage:
         self.Object = vobj.Object
 
     def getIcon(self):
-        import os
-        return os.path.join(
-            FreeCAD.getUserAppDataDir(), "Mod", "Tubing",
-            "tubing", "resources", "icons", "cage.svg",
-        )
+        return icon_path("cage.svg")
 
     def __getstate__(self):
         return None

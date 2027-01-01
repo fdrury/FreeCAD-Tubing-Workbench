@@ -27,9 +27,10 @@ Conventions:
     OD   tube outside diameter
     t    wall thickness
     CLR  centerline bend radius
-    K    neutral-axis position, 0..1, fraction of wall thickness from
-         inner surface (0.5 = centerline; thin-wall round tube ~0.5,
-         thick-wall trends lower)
+    K    neutral-axis position, 0..1, as a fraction of a band one wall
+         thickness wide centered on the CLR. 0.5 is the centerline and
+         the right default for round tube; lower moves the neutral axis
+         toward the inside of the bend, higher toward the outside.
     theta bend angle in degrees
 """
 
@@ -41,9 +42,10 @@ import math
 def neutral_radius(clr: float, t: float, k: float) -> float:
     """Radius of the neutral axis.
 
-    For round tubing the centerline IS the neutral axis when K=0.5;
-    nonzero K offsets toward the inside of the bend.
+    This is the centerline when K=0.5; see K in the module docstring.
     """
+    if not 0.0 <= k <= 1.0:
+        raise ValueError(f"K-factor must be between 0 and 1, not {k}")
     inner_radius = clr - t / 2.0
     return inner_radius + k * t
 
@@ -59,6 +61,17 @@ def bend_allowance(theta_deg: float, clr: float, t: float, k: float = 0.5) -> fl
     return developed_length(theta_deg, clr, t, k)
 
 
+def _bend_arc(bend: dict, clr: float, t: float, k: float) -> float:
+    """Developed length of one bend dict, which may carry its own CLR."""
+    angle = bend["angle_deg"]
+    if not 0.0 < angle < 360.0:
+        raise ValueError(
+            f"bend angle must be between 0 and 360 degrees, not {angle}; "
+            "use rotation_deg for direction"
+        )
+    return developed_length(angle, bend.get("clr_mm", clr), t, k)
+
+
 def cut_length(straight_segments_mm: list[float],
                bends: list[dict],
                clr: float, t: float, k: float = 0.5) -> float:
@@ -66,13 +79,14 @@ def cut_length(straight_segments_mm: list[float],
 
     straight_segments_mm: lengths of the straight runs between bends,
         including the two end segments.  Always len(bends) + 1 entries.
-    bends: list of {"angle_deg": ..., "rotation_deg": ...}.
+    bends: list of {"angle_deg": ..., "rotation_deg": ...}, optionally
+        with "clr_mm" where a bend differs from `clr`.
     """
     if len(straight_segments_mm) != len(bends) + 1:
         raise ValueError(
             "straight_segments must have exactly one more entry than bends"
         )
-    arc = sum(developed_length(b["angle_deg"], clr, t, k) for b in bends)
+    arc = sum(_bend_arc(b, clr, t, k) for b in bends)
     return sum(straight_segments_mm) + arc
 
 
@@ -83,13 +97,16 @@ def bender_template(bends: list[dict],
 
     For each bend, returns:
         index            1-based bend number
-        distance_from_end  distance from the trailing end of the tube
+        distance_from_start_mm  distance from the leading end of the
+                           tube to the same tangent point
+        distance_from_end_mm  distance from the trailing end of the tube
                            (the end that hasn't been bent yet) to the
                            tangent point where the bend starts. This is
                            what you mark on the tube before chucking.
         angle_deg          bend angle
         rotation_deg       roll between this bend and the previous
-                           (0 for the first bend)
+                           (0 for the first bend), as given in `bends`
+        clr_mm             centerline radius of this bend
     """
     if len(straight_segments_mm) != len(bends) + 1:
         raise ValueError(
@@ -98,18 +115,18 @@ def bender_template(bends: list[dict],
     out = []
     remaining = cut_length(straight_segments_mm, bends, clr, t, k)
     consumed = 0.0
-    prev_rot = 0.0
     for i, bend in enumerate(bends):
         consumed += straight_segments_mm[i]
         distance_from_end = remaining - consumed
         out.append({
             "index": i + 1,
+            "distance_from_start_mm": consumed,
             "distance_from_end_mm": distance_from_end,
             "angle_deg": bend["angle_deg"],
-            "rotation_deg": bend.get("rotation_deg", 0.0) - prev_rot,
+            "rotation_deg": bend.get("rotation_deg", 0.0),
+            "clr_mm": bend.get("clr_mm", clr),
         })
-        consumed += developed_length(bend["angle_deg"], clr, t, k)
-        prev_rot = bend.get("rotation_deg", 0.0)
+        consumed += _bend_arc(bend, clr, t, k)
     return out
 
 
@@ -169,7 +186,7 @@ def fishmouth_profile(od_branch: float,
 
 
 def springback_compensation(theta_deg: float, material: str = "DOM 1020") -> float:
-    """Return the over-bend angle (degrees) to compensate for springback.
+    """Return the extra angle (degrees) to add to compensate for springback.
 
     Stub. Real values depend on material, bender, lubrication, and CLR;
     most shops calibrate empirically. Defaults are typical for mild
