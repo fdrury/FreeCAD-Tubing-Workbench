@@ -24,13 +24,15 @@ import Part
 
 from tubing import bend as bend_mod
 from tubing import die as die_mod
+from tubing import inspection
 from tubing import mirror as mirror_mod
 from tubing import path as path_mod
 from tubing.workbench import icon_path
 
 
 # What a mirrored tube takes over from the tube it mirrors.
-SHARED = ("OuterDiameter", "WallThickness", "Die", "BendRadius", "Material")
+SHARED = ("OuterDiameter", "WallThickness", "Die", "BendRadius", "Material",
+          "InspectionHole", "InspectionHoleDistance", "InspectionHoleFrom")
 
 
 class Tube:
@@ -66,6 +68,8 @@ class Tube:
         obj.addProperty("App::PropertyString", "Material", "Tube",
                         "Material spec (DOM 1020, 4130, etc.)").Material = "DOM 1020"
 
+        self._add_inspection_hole(obj)
+
         obj.addProperty("App::PropertyLinkGlobal", "MirrorOf", "Mirror",
                         "Tube this one is a mirror image of")
         obj.addProperty("App::PropertyLinkGlobal", "MirrorPlaneObject", "Mirror",
@@ -90,15 +94,44 @@ class Tube:
         obj.Straights = []
         self._update_editor_modes(obj)
 
+    @staticmethod
+    def _add_inspection_hole(obj):
+        group = "Inspection Hole"
+        obj.addProperty("App::PropertyLength", "InspectionHole", group,
+                        "Diameter of a hole through one wall, for measuring the wall "
+                        "thickness; 0 for none. Your rulebook says what size, which tubes "
+                        "and how far from welds and bends").InspectionHole = 0.0
+        obj.addProperty("App::PropertyLength", "InspectionHoleDistance", group,
+                        "From the end of the Path to the hole, along the centerline of the "
+                        "finished tube").InspectionHoleDistance = "6 in"
+        obj.addProperty("App::PropertyEnumeration", "InspectionHoleFrom", group,
+                        "Which end of the Path the distance is measured from")
+        obj.InspectionHoleFrom = inspection.ENDS
+        obj.addProperty("App::PropertyAngle", "InspectionHoleAngle", group,
+                        "Angle around the tube. 0 is the outside of the first bend from "
+                        "that end, or the top of a straight tube. Positive is "
+                        "counter-clockwise when looking from the end of the tube back "
+                        "toward its start")
+        obj.addProperty("App::PropertyString", "InspectionHoleNote", group,
+                        "Where the hole ended up")
+        obj.setEditorMode("InspectionHoleNote", 1)
+
+    def onDocumentRestored(self, obj):
+        # Files saved before there were inspection holes.
+        if not hasattr(obj, "InspectionHole"):
+            self._add_inspection_hole(obj)
+            self._update_editor_modes(obj)
+
     def onChanged(self, obj, prop):
         # Straights is added last; before that the object is half built.
-        if prop in ("Die", "MirrorOf") and hasattr(obj, "Straights"):
+        if (prop in ("Die", "MirrorOf") and hasattr(obj, "Straights")
+                and hasattr(obj, "InspectionHole")):
             self._update_editor_modes(obj)
 
     def _update_editor_modes(self, obj):
         editable, read_only, hidden = 0, 1, 2
         mirrored = obj.MirrorOf is not None
-        for prop in SHARED:
+        for prop in SHARED + ("InspectionHoleAngle",):
             obj.setEditorMode(prop, read_only if mirrored else editable)
         if obj.Die is not None:
             obj.setEditorMode("BendRadius", read_only)
@@ -115,6 +148,7 @@ class Tube:
         obj.BendTable = []
         obj.Bends = []
         obj.Straights = []
+        obj.InspectionHoleNote = ""
 
         if obj.MirrorOf is not None:
             for prop in SHARED:
@@ -148,7 +182,11 @@ class Tube:
                     f"radius, not BendRadius ({clr:.2f} mm).\n")
 
         cut = bend_mod.cut_length(layout.straights, layout.bends, die_mod.calibration(die))
-        obj.Shape = _sweep(layout.wire, od / 2.0, od / 2.0 - wall)
+        shape = _sweep(layout.wire, od / 2.0, od / 2.0 - wall)
+        hole = inspection_hole(obj)
+        if hole is not None:
+            shape = _drill(obj, shape, hole)
+        obj.Shape = shape
         obj.Straights = layout.straights
         obj.Bends = layout.bends
         obj.BendTable = [
@@ -162,6 +200,22 @@ class Tube:
 def layout(obj):
     """Layout of a Tube in global coordinates."""
     return path_mod.analyze(_path_shape(obj).Edges, float(obj.BendRadius))
+
+
+def inspection_hole(obj):
+    """The inspection Hole of a Tube in global coordinates, or None."""
+    diameter = float(obj.InspectionHole)
+    if diameter <= 0:
+        return None
+    hole = inspection.Hole(layout(obj), diameter, float(obj.InspectionHoleDistance),
+                           obj.InspectionHoleFrom, float(obj.InspectionHoleAngle))
+    if obj.MirrorOf is not None:
+        # The index line need not be a mirror image: on a straight tube it is
+        # always on top. So reflect the hole itself.
+        _, normal = mirror_mod.plane(obj.MirrorPlane, obj.MirrorPlaneObject)
+        out = inspection_hole(obj.MirrorOf).out
+        hole.aim(out - normal * (2.0 * out.dot(normal)))
+    return hole
 
 
 def _path_shape(obj):
@@ -192,6 +246,26 @@ def _sweep(wire, r_out, r_in):
     if not pipe.isValid() or abs(pipe.Volume - expected) > 1e-3 * expected:
         raise RuntimeError("could not build a valid tube along this path")
     return pipe
+
+
+def _drill(obj, shape, hole):
+    """Cut an inspection hole, and report on it in the Tube's properties."""
+    od = float(obj.OuterDiameter)
+    if hole.diameter >= od - 2.0 * float(obj.WallThickness):
+        raise inspection.HoleError("the inspection hole must be smaller than the tube's bore")
+    local = path_mod.container(obj).inverse()
+    # Starting from the centerline leaves the far wall alone.
+    drill = Part.makeCylinder(hole.diameter / 2.0, od / 2.0 + hole.diameter,
+                              local.multVec(hole.center), local.Rotation.multVec(hole.out))
+    shape = shape.cut(drill)
+    if not shape.isValid() or len(shape.Solids) != 1:
+        raise RuntimeError("could not cut the inspection hole")
+    if obj.MirrorOf is not None:
+        obj.InspectionHoleAngle = hole.angle
+    obj.InspectionHoleNote = hole.note()
+    if hole.bend is not None:
+        FreeCAD.Console.PrintWarning(f"{obj.Label}: the inspection hole is {hole.note()}.\n")
+    return shape.Solids[0]
 
 
 class ViewProviderTube:

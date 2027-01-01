@@ -156,6 +156,29 @@ class Commands(unittest.TestCase):
         self.assertIn("Every corner", self.messages[0])
         self.assertEqual(self.names("Gusset"), ["Gusset", "Gusset001"])
 
+    def test_covered_inspection_hole_is_pointed_out(self):
+        self.run_with("Tubing_CreateTube", self.wire((0, -500, 0), (0, 500, 0)),
+                      self.wire((0, 0, 0), (0, 0, 400)))
+        main, branch = self.doc.Tube, self.doc.Tube001
+        main.InspectionHole, main.InspectionHoleDistance = 5, 560  # on top, by the branch
+        self.run_with("Tubing_CreateGusset", main, branch)
+        self.run_with("Tubing_CreateGusset", main, branch)
+        self.assertEqual(len(self.messages), 1)
+        self.assertIn("covered by Gusset", self.messages[0])
+        with tempfile.TemporaryDirectory() as folder:
+            for command, name in (("Tubing_ExportCutsheet", "c.csv"),
+                                  ("Tubing_ExportBenderTemplate", "b.html")):
+                self.messages.clear()
+                self.filename = os.path.join(folder, name)
+                self.run_with(command, main)
+                self.assertEqual(len(self.messages), 1)
+                with open(self.filename, encoding="utf-8") as f:
+                    self.assertIn("covered by Gusset", f.read())
+            self.messages.clear()
+            main.InspectionHoleAngle = 90
+            self.run_with("Tubing_ExportBenderTemplate", main)
+            self.assertEqual(self.messages, [])
+
     def test_landing_notch_and_plates(self):
         box = self.doc.addObject("Part::Box", "Floor")
         box.Length = box.Width = 1000

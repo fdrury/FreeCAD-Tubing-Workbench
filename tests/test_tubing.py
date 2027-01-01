@@ -28,7 +28,8 @@ import Part
 from FreeCAD import Vector as V
 
 from tubing import (
-    bend, cage, die, dxf, export, gusset, landing, mirror, notch, path, plate, tube)
+    bend, cage, die, dxf, export, gusset, inspection, landing, mirror, notch, path, plate,
+    tube)
 
 CLR = 139.7
 ARC90 = math.pi / 2 * CLR
@@ -765,6 +766,153 @@ class Objects(unittest.TestCase):
         m.MirrorPlaneObject = None
         self.assert_failed(m)
 
+    def drilled(self, t, where, toward, size=5.0):
+        """Check that `t` has one hole, at `where` on its centerline, facing `toward`."""
+        toward = V(toward).normalize()
+        middle = (float(t.OuterDiameter) - float(t.WallThickness)) / 2
+        self.assertTrue(t.isValid() and t.Shape.isValid())
+        self.assertFalse(t.Shape.isInside(where + toward * middle, 1e-6, True))
+        self.assertTrue(t.Shape.isInside(where - toward * middle, 1e-6, True))
+        solid = math.pi * float(t.WallThickness) * (
+            float(t.OuterDiameter) - float(t.WallThickness)) * tube.layout(t).wire.Length
+        # One wall's worth of metal is gone, not two.
+        self.assertAlmostEqual((solid - t.Shape.Volume)
+                               / (math.pi * size ** 2 / 4 * float(t.WallThickness)), 1, delta=0.01)
+
+    def drill(self, t, distance, end="Start", angle=0.0, size=5.0):
+        t.InspectionHole, t.InspectionHoleDistance = size, distance
+        t.InspectionHoleFrom, t.InspectionHoleAngle = end, angle
+        self.doc.recompute()
+        return t
+
+    def test_inspection_hole_on_either_leg(self):
+        # The tube turns left, so the outside of its bend is -Y, and then +X.
+        t = self.l_tube()
+        for args, where, toward in (
+                ((100,), V(100, 0, 0), V(0, -1, 0)),
+                ((100, "Start", 90), V(100, 0, 0), V(0, 0, -1)),
+                ((100, "Start", 210), V(100, 0, 0), V(0, math.sqrt(3) / 2, 0.5)),
+                ((100, "End"), V(500, 300, 0), V(1, 0, 0)),
+                ((100, "End", 90), V(500, 300, 0), V(0, 0, -1)),
+                ((360.3 + ARC90 + 60, "Start", 90), V(500, 199.7, 0), V(0, 0, -1))):
+            self.drilled(self.drill(t, *args), where, toward)
+        self.assertEqual(t.InspectionHoleNote, "60.0 mm from the nearest bend")
+
+    def test_inspection_hole_is_marked_on_the_unbent_tube(self):
+        t = self.drill(self.l_tube(), 360.3 + ARC90 + 60, angle=270)
+        row = export.bender_sheet_rows([t])[0]
+        flat = 360.3 + ARC90 + 60
+        self.assertEqual((row["hole_from_start_mm"], row["hole_from_end_mm"]),
+                         (f"{flat:.1f}", "200.3"))
+        self.assertEqual((row["hole_angle_deg"], row["hole_around_mm"]),
+                         ("-90.0", f"{-math.pi * 44.45 / 4:.2f}"))
+        self.assertEqual(row["hole_index_line"], "the outside of bend 1")
+        # A die that stretches the tube brings the mark closer to the start.
+        t.Die = self.die()
+        self.doc.recompute()
+        row = export.bender_sheet_rows([t])[0]
+        self.assertEqual((row["hole_from_start_mm"], row["hole_from_end_mm"]),
+                         (f"{flat - 8.59:.1f}", "200.3"))
+
+    def test_index_line_runs_the_whole_tube(self):
+        # Turning by a bend's roll gets from the outside of the bend before
+        # it to its own outside, so both descriptions are the same hole.
+        t = tube.create(self.doc, path=self.path(
+            (0, 0, 0), (0, 0, 900), (300, 200, 1500), (1300, 100, 1250)))
+        total = tube.layout(t).wire.Length
+        roll = t.Bends[1]["rotation_deg"]
+        self.assertGreater(abs(roll), 10)
+        for distance in (80, total / 2, total - 80):
+            self.drill(t, distance, "Start", roll)
+            a = tube.inspection_hole(t)
+            b = tube.inspection_hole(self.drill(t, total - distance, "End", 0))
+            self.assertLess((a.center - b.center).Length + (a.out - b.out).Length, 1e-9)
+            self.assertAlmostEqual(a.out.dot(a.axis), 0, 9)
+            # The sheet says the same thing whichever end was measured from.
+            self.assertAlmostEqual(a.shop_angle, roll, 6)
+            self.assertAlmostEqual(b.shop_angle, roll, 6)
+            self.assertAlmostEqual(b.angle, 0, 6)
+
+    def test_inspection_hole_on_straight_tubes(self):
+        t = tube.create(self.doc, path=self.path((0, 0, 0), (400, 300, 0)))
+        self.drilled(self.drill(t, 100), V(80, 60, 0), V(0, 0, 1))
+        self.assertEqual(t.InspectionHoleNote, "")
+        t.InspectionHole = "0.1875 in"
+        self.doc.recompute()
+        row, = export.bender_sheet_rows([t])
+        self.assertEqual((row["bend"], row["hole_diameter_in"]), ("", "0.188"))
+        t = tube.create(self.doc, path=self.path((0, 0, 0), (0, 0, 500)))
+        self.drilled(self.drill(t, 100, "End"), V(0, 0, 400), V(1, 0, 0))
+        # Inside a turned container "top" is still up.
+        t = tube.create(self.doc, path=self.path((0, 0, 0), (500, 0, 0)))
+        part = self.doc.addObject("App::Part", "Part")
+        part.Placement = FreeCAD.Placement(V(10, 20, 30), FreeCAD.Rotation(V(1, 0, 0), 90))
+        part.addObject(t)
+        self.assertLess((tube.inspection_hole(self.drill(t, 100)).out - V(0, 0, 1)).Length, 1e-9)
+        shape = path.global_shape(t)
+        self.assertFalse(shape.isInside(V(100, 0, 20.7), 1e-6, True))
+        self.assertTrue(shape.isInside(V(100, 0, -20.7), 1e-6, True))
+
+    def test_inspection_hole_mirrored(self):
+        bent = ((100, 0, 0), (100, 0, 900), (400, 200, 1300), (1300, 100, 1250))
+        for points in (bent, ((100, 0, 0), (500, 300, 200))):
+            t = self.drill(tube.create(self.doc, path=self.path(*points)), 120, "End", 37)
+            for name, flip in (("YZ", V(-1, 1, 1)), ("XZ", V(1, -1, 1)), ("XY", V(1, 1, -1))):
+                m = tube.create_mirror(t, name)
+                a, b = tube.inspection_hole(t), tube.inspection_hole(m)
+                for p, q in ((a.center, b.center), (a.out, b.out)):
+                    p = V(p.x * flip.x, p.y * flip.y, p.z * flip.z)
+                    self.assertLess((p - q).Length, 1e-9)
+                self.drilled(m, b.center, b.out)
+                self.assertAlmostEqual(float(m.InspectionHoleAngle), b.angle, 6)
+                if points is bent:
+                    self.assertAlmostEqual(b.angle, -37, 6)
+                self.assertNotIn("Touched", m.State)
+
+    def test_inspection_hole_rejections(self):
+        t = self.l_tube()
+        for distance, size in ((2, 5), (1e4, 5), (100, 38.4)):
+            self.drill(t, distance, size=size)
+            self.assert_failed(t)
+            self.assertEqual(t.InspectionHoleNote, "")
+        self.drill(t, 100, size=0)
+        self.assertTrue(t.isValid())
+        self.assertIsNone(tube.inspection_hole(t))
+
+    def test_inspection_hole_problems(self):
+        hoop, brace = (tube.create(self.doc, path=self.path(*p)) for p in (
+            ((0, 0, 0), (0, 0, 900), (1000, 0, 900), (1000, 0, 0)),
+            ((0, 0, 500), (0, 600, 200))))
+
+        def problems(*args):
+            return export.hole_problems([self.drill(hoop, *args)])
+
+        outside, rear = 0, -90  # the brace goes off toward +Y
+        self.assertLess(
+            (tube.inspection_hole(self.drill(hoop, 500, "Start", rear)).out - V(0, 1, 0)).Length,
+            1e-9)
+        self.assertEqual(problems(200, "Start", rear), [])
+        self.assertEqual(problems(500, "Start", outside + 30), [])
+        self.assertEqual(problems(500, "Start", -rear), [])
+        self.assertEqual(problems(500, "Start", rear),
+                         ["Tube: the inspection hole is covered by Tube001."])
+        g = gusset.create(self.doc, hoop, brace)
+        under = float(g.Shape.CenterOfMass.z)
+        self.assertEqual(problems(under, "Start", rear),
+                         ["Tube: the inspection hole is covered by Gusset."])
+        self.assertEqual(problems(under, "Start", rear + 40), [])
+        found = problems(900 - 139.7 + 50, "Start", outside)
+        self.assertEqual(len(found), 1)
+        self.assertIn("in bend 1", found[0])
+        self.assertIn("in bend 1", hoop.InspectionHoleNote)
+        with tempfile.TemporaryDirectory() as folder:
+            page = os.path.join(folder, "b.html")
+            export.write_bender_sheet(page, [hoop, brace])
+            with open(page, encoding="utf-8") as f:
+                text = f.read()
+        self.assertEqual(text.count("CHECK: the inspection hole is in bend 1"), 1)
+        self.assertEqual(text.count("through one wall only"), 1)
+
     def test_symmetric_tube_is_recognised(self):
         hoop = self.path((-600, 0, 0), (-600, 0, 900), (600, 0, 900), (600, 0, 0))
         layout = tube.layout(tube.create(self.doc, path=hoop))
@@ -851,6 +999,7 @@ class Objects(unittest.TestCase):
 
         with self.assertRaisesRegex(export.ExportError, "no bends"):
             export.bender_sheet_rows([straight])
+        self.assertEqual(export.cutsheet_rows([straight])[0]["hole_diameter_mm"], "")
         t.BendRadius = 450
         self.doc.recompute()
         with self.assertRaisesRegex(export.ExportError, "Main"):

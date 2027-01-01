@@ -188,7 +188,7 @@ def analyze(edges, clr):
             continue
         roll = 0.0
         if previous is not None:
-            roll = _roll(previous.normal, el.normal, el.tangent_in)
+            roll = angle_about(previous.normal, el.normal, el.tangent_in)
         bends.append({
             "angle_deg": math.degrees(el.angle),
             "rotation_deg": roll,
@@ -199,6 +199,12 @@ def analyze(edges, clr):
     return Layout(straights, bends, _wire(elements), elements)
 
 
+def angle_about(u, v, axis):
+    """Degrees from u to v, right-handed about `axis`; more than -180, up to 180."""
+    angle = math.degrees(math.atan2(axis.dot(u.cross(v)), u.dot(v)))
+    return 180.0 if angle <= -180.0 + 1e-6 else angle
+
+
 # --- helpers -------------------------------------------------------------
 
 def _unit(v):
@@ -207,11 +213,6 @@ def _unit(v):
 
 def _angle(u, v):
     return math.atan2(u.cross(v).Length, u.dot(v))
-
-
-def _roll(n1, n2, axis):
-    roll = math.degrees(math.atan2(axis.dot(n1.cross(n2)), n1.dot(n2)))
-    return 180.0 if roll <= -180.0 + 1e-6 else roll
 
 
 def _chain(edges):

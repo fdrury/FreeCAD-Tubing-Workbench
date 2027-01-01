@@ -100,6 +100,13 @@ def _export(objects, title, default, filters, writer, what="tubes"):
     FreeCAD.Console.PrintMessage(f"Wrote {filename}\n")
 
 
+def _check_holes(tubes, known=()):
+    """Point out inspection holes that cannot be used where they are."""
+    problems = [p for p in export_mod.hole_problems(tubes) if p not in known]
+    if problems:
+        _tell("\n".join(problems))
+
+
 class CreateDie:
     def GetResources(self):
         return {"Pixmap": icon_path("die.svg"),
@@ -260,11 +267,13 @@ class CreateGusset:
         if corner is None:
             _tell("Every corner between these tubes already has a gusset.")
             return
+        known = export_mod.hole_problems(tubes)
         with _transaction(doc, "Create Gusset"):
             g = gusset_mod.create(doc, *tubes, corner=corner)
         if not g.isValid():
             _tell(f"{g.Label} does not fit this joint. The report view says why; "
                   "try shorter legs.")
+        _check_holes(tubes, known)
 
     def IsActive(self):
         return len(_selected("Tube")) == 2
@@ -300,12 +309,14 @@ class CreateLanding:
         except ValueError as e:
             _tell(f"Cannot create a landing. {e}")
             return
+        known = export_mod.hole_problems(tubes)
         with _transaction(doc, "Create Landing"):
             made = [landing_mod.create(doc, t, surface, tube_end=end)
                     for t, end in zip(tubes, ends)]
         bad = [o.Label for o in made if not o.isValid()]
         if bad:
             _tell(f"{', '.join(bad)} does not fit. The report view says why.")
+        _check_holes(tubes, known)
 
     def IsActive(self):
         return _selected_tube() is not None
@@ -315,15 +326,20 @@ class ExportCutsheet:
     def GetResources(self):
         return {"Pixmap": icon_path("cutsheet.svg"),
                 "MenuText": "Export Cutsheet",
-                "ToolTip": "Write a CSV of cut length, OD, wall and material "
-                           "for every tube in the document"}
+                "ToolTip": "Write a CSV of cut length, OD, wall, material and "
+                           "inspection hole for every tube in the document"}
 
     def Activated(self):
         doc = FreeCAD.ActiveDocument
         doc.recompute()
         _export([o for o in doc.Objects if export_mod.is_tube(o)],
                 "Export Cutsheet", "cutsheet.csv", "CSV (*.csv)",
-                export_mod.write_cutsheet)
+                self._write)
+
+    @staticmethod
+    def _write(filename, tubes):
+        export_mod.write_cutsheet(filename, tubes)
+        _check_holes(tubes)
 
     def IsActive(self):
         return FreeCAD.ActiveDocument is not None
@@ -333,15 +349,20 @@ class ExportBenderTemplate:
     def GetResources(self):
         return {"Pixmap": icon_path("bender.svg"),
                 "MenuText": "Export Bender Sheet",
-                "ToolTip": "Write a printable sheet of bend marks, angles and "
-                           "rolls for the selected tubes"}
+                "ToolTip": "Write a printable sheet of bend marks, angles, rolls "
+                           "and inspection holes for the selected tubes"}
 
     def Activated(self):
         FreeCAD.ActiveDocument.recompute()
         _export(_selected("Tube"),
                 "Export Bender Sheet", "bender_sheet.html",
                 "Printable page (*.html);;CSV (*.csv)",
-                export_mod.write_bender_sheet)
+                self._write)
+
+    @staticmethod
+    def _write(filename, tubes):
+        export_mod.write_bender_sheet(filename, tubes)
+        _check_holes(tubes)
 
     def IsActive(self):
         return _selected_tube() is not None
