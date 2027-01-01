@@ -338,6 +338,19 @@ class Plates(unittest.TestCase):
                 plate.Plate(self.SQUARE, radii, 2, hole)
         with self.assertRaises(plate.PlateError):
             plate.Plate(self.SQUARE[::-1], [0] * 4, 2)
+        for bites in ([(V(50, 50, 0), 10)], [(V(50, 0, 0), 100)], [(V(50, 50, 0), 200)]):
+            with self.assertRaisesRegex(plate.PlateError, "cutouts are too big"):
+                plate.Plate(self.SQUARE, [0] * 4, 2, cutouts=bites)
+
+    def test_cutouts(self):
+        bites = [(V(0, 0, 0), 20), (V(100, 0, 0), 10)]
+        p = plate.Plate(self.SQUARE, [0] * 4, 3, (V(50, 50, 0), 20, 0), bites)
+        quarters = math.pi * (20 ** 2 + 10 ** 2) / 4
+        self.assertAlmostEqual(p.area(), 1e4 - quarters - math.pi * 100, 6)
+        self.assertAlmostEqual(p.solid().Volume, 3 * p.area(), 6)
+        # The hole keeps clear of a cutout as it does of an edge.
+        with self.assertRaisesRegex(plate.PlateError, "at most 35.4"):
+            plate.Plate(self.SQUARE, [0] * 4, 3, (V(50, 50, 0), 60, 0), [(V(), 50)])
 
 
 class Objects(unittest.TestCase):
@@ -506,6 +519,43 @@ class Objects(unittest.TestCase):
         self.gusset(((0, 0, 0), (500, 0, 0)), ((0, 0, 6), (0, 400, 6)),
                     TipWidth=0, CornerRadius=0)
 
+    def test_gusset_cutouts(self):
+        paths = ((0, 0, 0), (500, 0, 0)), ((0, 0, 0), (200, 400, 0))
+        # Square tips, so that each free corner loses an exact quarter circle.
+        g, tubes = self.gusset(*paths, CornerRelief=8, CornerRadius=0)
+        phi = math.radians(float(g.JointAngle))
+        plain = float(g.PlateArea)
+        chamfer = 8 ** 2 * math.sin(phi) / 2
+        for mode, inside in (("Free corners", 8), ("All corners", 12)):
+            g.CornerCutouts, g.CornerCutoutRadius = mode, 12
+            self.doc.recompute()
+            self.assertTrue(g.isValid())
+            want = plain - 2 * math.pi * 12 ** 2 / 4
+            if mode == "All corners":
+                want += chamfer - 12 ** 2 * phi / 2
+            self.assertAlmostEqual(float(g.PlateArea), want, 4)
+            for t in tubes:
+                self.assertLess(g.Shape.common(t.Shape).Volume, 1e-3)
+                self.assertLess(g.Shape.distToShape(t.Shape)[0], 1e-4)
+                # What is left of the leg to weld.
+                size = float(g.Thickness) * (76.2 - 12 - inside)
+                self.assertTrue([f for f in g.Shape.Faces if abs(f.Area - size) < 1e-3
+                                 and f.distToShape(t.Shape)[0] < 1e-4])
+        # A bigger relief is not made smaller by the cutout that replaces it.
+        g.CornerRelief = 20
+        self.doc.recompute()
+        self.assertAlmostEqual(
+            float(g.PlateArea),
+            plain + chamfer - 2 * math.pi * 12 ** 2 / 4 - 20 ** 2 * phi / 2, 4)
+        for radius in (12.7, 40):
+            g.CornerCutoutRadius = radius
+            self.doc.recompute()
+            self.assertFalse(g.isValid())
+            self.assertTrue(g.Shape.isNull())
+        g.CornerCutoutRadius, g.TipWidth, g.CornerRadius = 12, 0, 0
+        self.doc.recompute()
+        self.assertTrue(g.isValid())
+
     def test_gusset_rejections(self):
         def tubes(a, b):
             return [tube.layout(tube.create(self.doc, path=self.path(*p))) for p in (a, b)]
@@ -637,6 +687,7 @@ class Objects(unittest.TestCase):
             ((0, 0, 0), (500, 0, 0)), ((0, 0, 0), (200, 400, 0))))
         g = gusset.create(self.doc, a, b)
         g.HoleDiameter = 15
+        g.CornerCutouts = "All corners"
         box, face = self.floor(-50)
         made = landing.create(self.doc, tube.create(
             self.doc, path=self.path((0, 0, -50), (0, 0, 300))), (box, face))

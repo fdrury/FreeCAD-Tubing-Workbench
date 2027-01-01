@@ -17,7 +17,7 @@
 # License along with this program. If not, see
 # <https://www.gnu.org/licenses/>.
 
-"""Flat plates with rounded corners and one optional hole."""
+"""Flat plates with rounded corners, corner cutouts and one optional hole."""
 
 from __future__ import annotations
 
@@ -39,16 +39,17 @@ class Plate:
     hole        (center, diameter, flare) or None. A flare is the height a
                 dimple die pushes the hole's edge up above the plate, at 45
                 degrees; the diameter is the finished opening
+    cutouts     [(center, radius), ...], round bites out of the outline
     """
 
-    def __init__(self, points, radii, thickness, hole=None):
+    def __init__(self, points, radii, thickness, hole=None, cutouts=()):
         if thickness <= 0:
             raise PlateError("the plate needs a thickness")
         self.thickness = thickness
-        self.outline = _rounded(points, radii)
+        self.outline = _bitten(_rounded(points, radii), cutouts)
         self.hole = hole
         if hole is not None:
-            self._check_hole(points)
+            self._check_hole(points, cutouts)
 
     def flat_face(self):
         """The plate's outline as a face, without any hole."""
@@ -87,18 +88,30 @@ class Plate:
         _, diameter, flare = self.hole
         return diameter / 2.0 + flare
 
-    def _check_hole(self, points):
+    def _check_hole(self, points, cutouts):
         center, diameter, flare = self.hole
         if 0 < flare < self.thickness:
             raise PlateError("the flare must be at least as high as the plate is thick")
         room = min(
             abs((q - p).cross(center - p).z) / (q - p).Length
             for p, q in zip(points, points[1:] + points[:1]))
+        room = min([room] + [(c - center).Length - r for c, r in cutouts])
         # Leave at least one plate thickness of metal around the hole.
         limit = 2.0 * (room - self.thickness - flare)
         if diameter > limit:
             raise PlateError(
                 f"the hole is too big; it can be at most {max(0.0, limit):.1f} mm here")
+
+
+def _bitten(outline, cutouts):
+    """The closed wire left after cutting circles out of `outline`."""
+    face = Part.Face(outline)
+    for center, radius in cutouts:
+        face = face.cut(Part.Face(Part.Wire(Part.makeCircle(radius, center))))
+        if len(face.Faces) != 1 or len(face.Faces[0].Wires) != 1:
+            raise PlateError("the corner cutouts are too big for this plate")
+        face = face.Faces[0]
+    return face.OuterWire
 
 
 def _rounded(points, radii):
