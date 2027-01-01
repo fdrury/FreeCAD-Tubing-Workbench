@@ -25,7 +25,18 @@ or cutsheet output.
    directory. On Windows that is typically:
    `%APPDATA%\FreeCAD\Mod\Tubing`.
 3. Make your change. Keep PRs focused on one feature or fix.
-4. Open a PR against `main`. Squash-merge is the default.
+4. Open a PR against `main`.
+
+### Branches and commits
+
+We follow FreeCAD's own conventions:
+
+- `main` always works. Nothing is committed to it directly; changes arrive
+  from a topic branch.
+- Each commit does one thing and passes the tests on its own. Squash
+  checkpoint commits before opening the PR.
+- Start the commit title with the area it touches, then say what changed:
+  `Gusset: Place plates against the tube surfaces`.
 
 ### Style
 
