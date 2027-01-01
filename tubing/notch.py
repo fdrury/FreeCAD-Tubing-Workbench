@@ -17,15 +17,16 @@
 # License along with this program. If not, see
 # <https://www.gnu.org/licenses/>.
 
-"""Fish-mouth notches: where to cut a tube so it fits against others.
+"""Notches: where to cut a tube end so it fits against what it lands on.
 
 The tube's path is expected to run to the centerline of the tube it
-meets. The notch is then always inside the cut length, and a template can
+meets, or through the top of its landing. The notch is then always inside the cut length, and a template can
 be lined up with the square-cut end of the tube.
 """
 
 from __future__ import annotations
 
+import copy
 import math
 
 import FreeCAD
@@ -33,6 +34,7 @@ import FreeCAD
 SAMPLES = 180  # around the tube
 WALL_SAMPLES = 5  # through the wall
 TOUCH_TOL = 1e-6  # mm
+REACH = 10.0  # tube diameters from the tip; no sensible notch is deeper
 GRAZE_TOL = 0.02  # mm; equal tubes only just touch at the sides
 
 
@@ -65,46 +67,72 @@ class Notch:
         self.on_bend = on_bend
 
 
-def notches(tube, others):
-    """Notches for each end of `tube` that lands on one of `others`.
+class TubeSurface:
+    """The outer surface of a tube that is being landed on."""
 
-    Tubes are (layout, od, wall) tuples in the same coordinates.
+    def __init__(self, layout, od):
+        self.radius = od / 2.0
+        # A tube that stops at the joint still gets a full notch.
+        extra = 6.0 * self.radius
+        last = len(layout.elements) - 1
+        self.parts = []
+        for i, el in enumerate(layout.elements):
+            if hasattr(el, "angle"):
+                self.parts.append((el, ()))
+            else:
+                self.parts.append((el, (extra if i == 0 else 0.0,
+                                        extra if i == last else 0.0)))
+
+    def gap(self, p):
+        """Distance from p to the surface, negative inside."""
+        return min(el.distance(p, *extended) for el, extended in self.parts) - self.radius
+
+    def near(self, tip, reach):
+        """This surface without the parts further than `reach` from `tip`."""
+        nearby = copy.copy(self)
+        nearby.parts = [part for part in self.parts
+                        if part[0].distance(tip, *part[1]) - self.radius <= reach]
+        return nearby
+
+    def takes(self, tip, end, od):
+        """Whether a tube end at `tip` lands here."""
+        return self.gap(tip) <= od / 2.0
+
+
+class FlatSurface:
+    """The top of a landing, which takes one particular end of the tube."""
+
+    def __init__(self, point, normal, end):
+        self.point = point
+        self.normal = normal
+        self.end = end
+
+    def gap(self, p):
+        return (p - self.point).dot(self.normal)
+
+    def near(self, tip, reach):
+        return self
+
+    def takes(self, tip, end, od):
+        return end == self.end
+
+
+def notches(tube, surfaces):
+    """Notches for each end of `tube` that lands on one of `surfaces`.
+
+    `tube` is (layout, od, wall), in the same coordinates as the surfaces.
     """
     layout, od, wall = tube
     found = []
     for end in ("start", "end"):
         tip, axis, _, _ = _end(layout, end)
-        mains = [_Main(o[0], o[1] / 2.0, od) for o in others]
-        mains = [m for m in mains if m.gap(tip) <= od / 2.0]
+        mains = [s.near(tip, REACH * od) for s in surfaces if s.takes(tip, end, od)]
         if mains:
             found.append(_notch(layout, end, od, wall, mains))
     return found
 
 
 # --- helpers -------------------------------------------------------------
-
-class _Main:
-    """The outer surface of a tube that is being landed on."""
-
-    def __init__(self, layout, radius, od):
-        # A tube that stops at the joint still gets a full notch.
-        self.extra = 2.0 * (radius + od)
-        self.elements = layout.elements
-        self.radius = radius
-
-    def gap(self, p):
-        """Distance from p to the surface, negative inside."""
-        last = len(self.elements) - 1
-        best = math.inf
-        for i, el in enumerate(self.elements):
-            if hasattr(el, "angle"):
-                d = el.distance(p)
-            else:
-                d = el.distance(p, self.extra if i == 0 else 0.0,
-                                self.extra if i == last else 0.0)
-            best = min(best, d)
-        return best - self.radius
-
 
 def _end(layout, end):
     """Tip, outward axis, straight length and nearest bend of one tube end."""
@@ -136,10 +164,11 @@ def _notch(layout, end, od, wall, mains):
     tip, axis, reach, bend = _end(layout, end)
     if bend is None:
         reach /= 2.0  # the far end may be inside the same tube
+    reach = min(reach, REACH * od)
     ref = _index_direction(layout, end, axis)
     right = axis.cross(ref)
     radii = [od / 2.0 - wall * i / (WALL_SAMPLES - 1) for i in range(WALL_SAMPLES)]
-    limit = 10.0 * (od + max(m.radius for m in mains))
+    limit = 20.0 * od
 
     cut, outside = [], []
     for i in range(SAMPLES + 1):
@@ -154,7 +183,7 @@ def _notch(layout, end, od, wall, mains):
     if longest > 0.01:
         raise NotchError(
             f"its {end} is {longest:.1f} mm too short. Run its path to the centerline "
-            "of the tube it meets")
+            "of the tube it meets, or on through its landing")
     return Notch(end, od, cut, outside, bend is not None)
 
 

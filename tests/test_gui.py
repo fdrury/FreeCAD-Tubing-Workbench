@@ -63,11 +63,11 @@ class Commands(unittest.TestCase):
     def names(self, prefix):
         return [o.Name for o in self.doc.Objects if o.Name.startswith(prefix)]
 
-    def test_only_finished_commands_are_registered(self):
-        from tubing.workbench import TOOLBAR, UNFINISHED
+    def test_every_command_is_registered(self):
+        from tubing.workbench import TOOLBAR
         registered = {c for c in FreeCADGui.listCommands() if c.startswith("Tubing_")}
         self.assertEqual(registered, set(TOOLBAR))
-        self.assertEqual(set(self.commands.COMMANDS), set(TOOLBAR) | set(UNFINISHED))
+        self.assertEqual(set(self.commands.COMMANDS), set(TOOLBAR))
 
     def test_icons_exist(self):
         for name in self.commands.TOOLBAR:
@@ -155,6 +155,39 @@ class Commands(unittest.TestCase):
         self.run_with("Tubing_CreateGusset", main, branch)
         self.assertIn("Every corner", self.messages[0])
         self.assertEqual(self.names("Gusset"), ["Gusset", "Gusset001"])
+
+    def test_landing_notch_and_plates(self):
+        box = self.doc.addObject("Part::Box", "Floor")
+        box.Length = box.Width = 1000
+        box.Placement.Base = V(-500, -500, -10)
+        self.run_with("Tubing_CreateTube", self.wire((0, 0, 600), (40, 0, -20)))
+        t = self.doc.Tube
+        top = next(f"Face{i}" for i, f in enumerate(box.Shape.Faces, 1)
+                   if abs(f.CenterOfMass.z) < 1e-6)
+        sel = FreeCADGui.Selection
+        sel.clearSelection()
+        sel.addSelection(t)
+        sel.addSelection(box, top)
+        FreeCADGui.runCommand("Tubing_CreateLanding")
+        self.assertEqual(self.messages, [])
+        made = self.doc.Landing
+        self.assertTrue(made.isValid())
+        self.assertEqual(made.TubeEnd, "End")
+        self.assertAlmostEqual(made.Shape.BoundBox.ZMin, 0, 6)
+        with tempfile.TemporaryDirectory() as folder:
+            for command, name, chosen in (
+                    ("Tubing_ExportNotchTemplate", "n.pdf", [t, made]),
+                    ("Tubing_ExportPlates", "p.dxf", [])):
+                self.filename = os.path.join(folder, name)
+                self.run_with(command, *chosen)
+                self.assertEqual(self.messages, [])
+                self.assertGreater(os.path.getsize(self.filename), 0)
+        made.Kind = "Block"
+        self.run_with("Tubing_ExportPlates")
+        self.assertEqual(self.messages, ["There are no gussets or landing plates to export."])
+        self.messages.clear()
+        self.run_with("Tubing_CreateLanding", t)
+        self.assertEqual(len(self.messages), 1)
 
     def test_notch_template(self):
         self.run_with("Tubing_CreateTube", self.wire((0, -500, 0), (0, 500, 0)),

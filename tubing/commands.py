@@ -26,6 +26,7 @@ from PySide import QtGui
 from tubing import tube as tube_mod
 from tubing import cage as cage_mod
 from tubing import die as die_mod
+from tubing import dxf
 from tubing import export as export_mod
 from tubing import gusset as gusset_mod
 from tubing import landing as landing_mod
@@ -86,13 +87,13 @@ def _ask_filename(title, default, filters):
     return name
 
 
-def _export(tubes, title, default, filters, writer):
+def _export(objects, title, default, filters, writer, what="tubes"):
     try:
-        export_mod.check(tubes)
+        export_mod.check(objects, what=what)
         filename = _ask_filename(title, default, filters)
         if not filename:
             return
-        writer(filename, tubes)
+        writer(filename, objects)
     except (export_mod.ExportError, OSError) as e:
         _tell(str(e))
         return
@@ -269,6 +270,47 @@ class CreateGusset:
         return len(_selected("Tube")) == 2
 
 
+class CreateLanding:
+    def GetResources(self):
+        return {"Pixmap": icon_path("landing.svg"),
+                "MenuText": "Create Landing",
+                "ToolTip": "Create a plate, box or block where the selected tubes meet the "
+                           "selected chassis face or scanned mesh"}
+
+    def Activated(self):
+        doc = FreeCAD.ActiveDocument
+        doc.recompute()
+        tubes = _selected("Tube")
+        surfaces = [(s.Object, [n for n in s.SubElementNames if n.split(".")[-1][:4] == "Face"])
+                    for s in FreeCADGui.Selection.getSelectionEx()
+                    if s.Object not in tubes
+                    and (hasattr(s.Object, "Shape") or hasattr(s.Object, "Mesh"))]
+        if not tubes or len(surfaces) != 1:
+            _tell("Select one or more tubes, and one chassis face or mesh.")
+            return
+        surface = surfaces[0]
+        try:
+            export_mod.check(tubes)
+            ends = []
+            for t in tubes:
+                try:
+                    ends.append(landing_mod.nearest_end(t, surface))
+                except landing_mod.LandingError as e:
+                    raise landing_mod.LandingError(f"{t.Label}: {e}") from e
+        except ValueError as e:
+            _tell(f"Cannot create a landing. {e}")
+            return
+        with _transaction(doc, "Create Landing"):
+            made = [landing_mod.create(doc, t, surface, tube_end=end)
+                    for t, end in zip(tubes, ends)]
+        bad = [o.Label for o in made if not o.isValid()]
+        if bad:
+            _tell(f"{', '.join(bad)} does not fit. The report view says why.")
+
+    def IsActive(self):
+        return _selected_tube() is not None
+
+
 class ExportCutsheet:
     def GetResources(self):
         return {"Pixmap": icon_path("cutsheet.svg"),
@@ -310,21 +352,23 @@ class ExportNotchTemplate:
         return {"Pixmap": icon_path("notch.svg"),
                 "MenuText": "Export Notch Template",
                 "ToolTip": "Write a true-size wrap-around template. Select the tube to "
-                           "notch first, then the tubes it lands on"}
+                           "notch first, then the tubes or the landing it ends on"}
 
     def Activated(self):
         FreeCAD.ActiveDocument.recompute()
         tubes = _selected("Tube")
-        if len(tubes) < 2:
-            _tell("Select the tube to notch, then the tube or tubes it lands on.")
+        landings = _selected("Landing")
+        if not tubes or len(tubes) + len(landings) < 2:
+            _tell("Select the tube to notch, then the tubes or the landing it ends on.")
             return
         try:
-            export_mod.check(tubes)
-            shapes = [(tube_mod.layout(t), float(t.OuterDiameter), float(t.WallThickness))
-                      for t in tubes]
+            export_mod.check(tubes + landings)
             # Usually the first one; forgive the other order when only it fits.
-            for i, t in enumerate(tubes):
-                found = notch_mod.notches(shapes[i], shapes[:i] + shapes[i + 1:])
+            for t in tubes:
+                others = [o for o in tubes if o is not t] + [o for o in landings if o.Tube == t]
+                found = notch_mod.notches(
+                    (tube_mod.layout(t), float(t.OuterDiameter), float(t.WallThickness)),
+                    [self._surface(o) for o in others])
                 if found:
                     break
             else:
@@ -337,65 +381,46 @@ class ExportNotchTemplate:
         except export_mod.ExportError as e:
             _tell(str(e))
             return
-        others = ", ".join(o.Label for o in tubes if o is not t)
+        labels = ", ".join(o.Label for o in others)
         _export([t], f"Export Notch Template for {t.Label}", "notch.pdf", "PDF (*.pdf)",
-                lambda filename, _: notch_pdf.write(filename, t.Label, found, others))
+                lambda filename, _: notch_pdf.write(filename, t.Label, found, labels))
+
+    @staticmethod
+    def _surface(obj):
+        if export_mod.is_tube(obj):
+            return notch_mod.TubeSurface(tube_mod.layout(obj), float(obj.OuterDiameter))
+        seat = landing_mod.seat_of(obj)
+        return notch_mod.FlatSurface(seat.top, seat.normal, obj.TubeEnd.lower())
 
     def IsActive(self):
-        return len(_selected("Tube")) >= 2
+        return len(_selected("Tube") + _selected("Landing")) >= 2
 
 
-# --- unfinished -----------------------------------------------------------
-# Not registered; see UNFINISHED in workbench.py. Before one is enabled its
-# edits also need to go through _transaction().
-
-class CreateLanding:
+class ExportPlates:
     def GetResources(self):
-        return {"Pixmap": icon_path("landing.svg"),
-                "MenuText": "Create Landing",
-                "ToolTip": "Create a landing plate/box/block under the "
-                           "selected tube on the selected chassis surface"}
+        return {"Pixmap": icon_path("plates.svg"),
+                "MenuText": "Export Plates",
+                "ToolTip": "Write cutting patterns (DXF) for the selected gussets and landing "
+                           "plates, or for all of them when none is selected"}
 
     def Activated(self):
-        sel = FreeCADGui.Selection.getSelectionEx()
-        tube = None
-        surface = None
-        for s in sel:
-            obj = s.Object
-            if getattr(obj, "Proxy", None).__class__.__name__ == "Tube":
-                tube = obj
-            elif s.SubElementNames:
-                surface = (obj, s.SubElementNames[0])
-            elif surface is None:
-                surface = (obj, "")
-        if tube is None:
-            FreeCAD.Console.PrintError(
-                "Select a Tube and a chassis face/mesh face.\n"
-            )
-            return
-        landing_mod.create(_active_doc(), tube=tube, surface=surface)
+        doc = FreeCAD.ActiveDocument
+        doc.recompute()
+        kinds = {"Gusset": gusset_mod.flat_plate, "Landing": landing_mod.flat_plate}
 
-    def IsActive(self):
-        return FreeCAD.ActiveDocument is not None
+        def flat(objects):
+            return [o for o in objects
+                    if type(getattr(o, "Proxy", None)).__name__ in kinds
+                    and getattr(o, "Kind", "Plate") == "Plate"]
 
+        parts = flat(FreeCADGui.Selection.getSelection()) or flat(doc.Objects)
 
-class SetLandingKind:
-    def GetResources(self):
-        return {"Pixmap": icon_path("landing.svg"),
-                "MenuText": "Cycle Landing Kind",
-                "ToolTip": "Cycle the selected Landing through Plate / Box / Block"}
+        def write(filename, objects):
+            dxf.write(filename, [
+                (kinds[type(o.Proxy).__name__](o), o.Label, o.Material) for o in objects])
 
-    def Activated(self):
-        sel = FreeCADGui.Selection.getSelection()
-        landings = [o for o in sel
-                    if getattr(o, "Proxy", None).__class__.__name__ == "Landing"]
-        if not landings:
-            return
-        l = landings[0]
-        order = landing_mod.KINDS
-        i = order.index(l.Kind) if l.Kind in order else 0
-        l.Kind = order[(i + 1) % len(order)]
-        l.Document.recompute()
+        _export(parts, "Export Plates", "plates.dxf", "DXF (*.dxf)", write,
+                what="gussets or landing plates")
 
     def IsActive(self):
         return FreeCAD.ActiveDocument is not None
@@ -410,7 +435,7 @@ COMMANDS = {
     "Tubing_MirrorTube": MirrorTube,
     "Tubing_CreateGusset": CreateGusset,
     "Tubing_CreateLanding": CreateLanding,
-    "Tubing_SetLandingKind": SetLandingKind,
+    "Tubing_ExportPlates": ExportPlates,
     "Tubing_ExportNotchTemplate": ExportNotchTemplate,
 }
 

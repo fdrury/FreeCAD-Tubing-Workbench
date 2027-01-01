@@ -48,21 +48,21 @@ def is_tube(obj):
     return type(getattr(obj, "Proxy", None)).__name__ == "Tube"
 
 
-def check(tubes, action="export"):
-    """Refuse to write paperwork for tubes that did not compute."""
-    if not tubes:
-        raise ExportError(f"There are no tubes to {action}.")
+def check(objects, action="export", what="tubes"):
+    """Refuse to use tubes or other parts that did not compute."""
+    if not objects:
+        raise ExportError(f"There are no {what} to {action}.")
     # When a tube's path or die fails, FreeCAD skips the tube without marking
     # it, so it still shows its old numbers. Check what it depends on too.
     bad = []
-    for t in tubes:
+    for t in objects:
         failed = [o.Label for o in t.OutListRecursive if not o.isValid()]
         if failed:
             bad.append(f"{t.Label} (because of {', '.join(failed)})")
         elif not t.isValid() or t.Shape.isNull() or "Touched" in t.State:
             bad.append(t.Label)
     if bad:
-        raise ExportError("Fix these tubes first, they have errors: " + ", ".join(bad))
+        raise ExportError("Fix these first, they have errors: " + ", ".join(bad))
 
 
 def cutsheet_rows(tubes):
