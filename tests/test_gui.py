@@ -142,6 +142,20 @@ class Commands(unittest.TestCase):
         self.assertEqual(len(cage.Group), 3)
         self.assertIn("already has a mirror image", self.messages[0])
 
+    def test_gussets_fill_each_corner(self):
+        self.run_with("Tubing_CreateTube", self.wire((0, -500, 0), (0, 500, 0)),
+                      self.wire((0, 0, 0), (400, 0, 0)))
+        main, branch = self.doc.Tube, self.doc.Tube001
+        self.run_with("Tubing_CreateGusset", main, branch)
+        self.run_with("Tubing_CreateGusset", branch, main)
+        self.assertEqual(self.messages, [])
+        a, b = self.doc.Gusset, self.doc.Gusset001
+        self.assertTrue(a.isValid() and b.isValid())
+        self.assertLess(a.Shape.CenterOfMass.y * b.Shape.CenterOfMass.y, 0)
+        self.run_with("Tubing_CreateGusset", main, branch)
+        self.assertIn("Every corner", self.messages[0])
+        self.assertEqual(self.names("Gusset"), ["Gusset", "Gusset001"])
+
     def test_notch_template(self):
         self.run_with("Tubing_CreateTube", self.wire((0, -500, 0), (0, 500, 0)),
                       self.wire((0, 0, 0), (400, 300, 0)))

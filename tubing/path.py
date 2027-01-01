@@ -142,6 +142,17 @@ def edges_of(obj):
     return shape_of(obj).Edges
 
 
+def place(obj, shape):
+    """Give `obj` a shape that is in global coordinates.
+
+    While an object recomputes, FreeCAD moves its shape to the object's own
+    Placement, so the two have to be set together.
+    """
+    shape = relative_to(shape, obj)
+    obj.Placement = shape.Placement
+    obj.Shape = shape
+
+
 def relative_to(shape, obj):
     """Move a global shape into the Body or Part that holds `obj`."""
     shape.Placement = _container(obj).inverse() * shape.Placement

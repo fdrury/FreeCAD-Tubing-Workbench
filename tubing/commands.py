@@ -229,6 +229,46 @@ class MirrorTube:
         return bool(_selected("Tube") or _selected("Cage"))
 
 
+class CreateGusset:
+    def GetResources(self):
+        return {"Pixmap": icon_path("gusset.svg"),
+                "MenuText": "Create Gusset",
+                "ToolTip": "Create a gusset plate between two selected tubes. Repeat to "
+                           "fill the joint's other corners"}
+
+    def Activated(self):
+        doc = FreeCAD.ActiveDocument
+        doc.recompute()
+        tubes = _selected("Tube")
+        if len(tubes) != 2:
+            _tell("Select the two tubes the gusset goes between.")
+            return
+        try:
+            export_mod.check(tubes)
+            # Keep the order of an existing gusset so corners count the same way.
+            same = [o for o in doc.Objects if type(getattr(o, "Proxy", None)).__name__ == "Gusset"
+                    and {o.TubeA, o.TubeB} == set(tubes)]
+            if same:
+                tubes = [same[0].TubeA, same[0].TubeB]
+            total = len(gusset_mod.corners_between(*tubes))
+        except ValueError as e:
+            _tell(f"Cannot create a gusset: {e}")
+            return
+        used = {o.Corner for o in same}
+        corner = next((i for i in range(1, total + 1) if i not in used), None)
+        if corner is None:
+            _tell("Every corner between these tubes already has a gusset.")
+            return
+        with _transaction(doc, "Create Gusset"):
+            g = gusset_mod.create(doc, *tubes, corner=corner)
+        if not g.isValid():
+            _tell(f"{g.Label} does not fit this joint. The report view says why; "
+                  "try shorter legs.")
+
+    def IsActive(self):
+        return len(_selected("Tube")) == 2
+
+
 class ExportCutsheet:
     def GetResources(self):
         return {"Pixmap": icon_path("cutsheet.svg"),
@@ -309,73 +349,6 @@ class ExportNotchTemplate:
 # Not registered; see UNFINISHED in workbench.py. Before one is enabled its
 # edits also need to go through _transaction().
 
-class CreateGusset:
-    def GetResources(self):
-        return {"Pixmap": icon_path("gusset.svg"),
-                "MenuText": "Create Gusset",
-                "ToolTip": "Create a gusset between two selected tubes, "
-                           "or between a tube and a selected face/mesh face"}
-
-    def Activated(self):
-        sel = FreeCADGui.Selection.getSelection()
-        tubes = [o for o in sel
-                 if getattr(o, "Proxy", None).__class__.__name__ == "Tube"]
-        if not tubes:
-            FreeCAD.Console.PrintError("Select at least one Tube.\n")
-            return
-        if len(tubes) >= 2:
-            gusset_mod.create(_active_doc(), tube_a=tubes[0], tube_b=tubes[1])
-            return
-        # one tube + something else -> tube-to-surface
-        sub = FreeCADGui.Selection.getSelectionEx()
-        surface = None
-        for s in sub:
-            if s.Object is tubes[0]:
-                continue
-            if s.SubElementNames:
-                surface = (s.Object, s.SubElementNames[0])
-            else:
-                surface = (s.Object, "")
-            break
-        if surface is None:
-            FreeCAD.Console.PrintError(
-                "Select a second tube or a face/mesh face for the gusset.\n"
-            )
-            return
-        gusset_mod.create(_active_doc(), tube_a=tubes[0], surface=surface)
-
-    def IsActive(self):
-        return FreeCAD.ActiveDocument is not None
-
-
-class AddDimpleDie:
-    def GetResources(self):
-        return {"Pixmap": icon_path("dimple.svg"),
-                "MenuText": "Add Dimple Die",
-                "ToolTip": "Append a dimple to the selected gusset"}
-
-    def Activated(self):
-        sel = FreeCADGui.Selection.getSelection()
-        gussets = [o for o in sel
-                   if getattr(o, "Proxy", None).__class__.__name__ == "Gusset"]
-        if not gussets:
-            FreeCAD.Console.PrintError("Select a Gusset first.\n")
-            return
-        g = gussets[0]
-        dimples = list(g.DimpleDies)
-        dimples.append({
-            "u": 0.0, "v": 0.0,
-            "diameter_mm": 25.4,
-            "flange_mm": 4.0,
-            "profile": g.DimpleDefaultProfile,
-        })
-        g.DimpleDies = dimples
-        g.Document.recompute()
-
-    def IsActive(self):
-        return FreeCAD.ActiveDocument is not None
-
-
 class CreateLanding:
     def GetResources(self):
         return {"Pixmap": icon_path("landing.svg"),
@@ -436,7 +409,6 @@ COMMANDS = {
     "Tubing_ExportBenderTemplate": ExportBenderTemplate,
     "Tubing_MirrorTube": MirrorTube,
     "Tubing_CreateGusset": CreateGusset,
-    "Tubing_AddDimpleDie": AddDimpleDie,
     "Tubing_CreateLanding": CreateLanding,
     "Tubing_SetLandingKind": SetLandingKind,
     "Tubing_ExportNotchTemplate": ExportNotchTemplate,
