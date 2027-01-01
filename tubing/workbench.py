@@ -27,19 +27,14 @@ TOOLBAR = [
     "Tubing_CreateTube",
     "Tubing_MirrorTube",
     "Tubing_CreateGusset",
+    "Tubing_CreateLanding",
     "Tubing_ExportCutsheet",
     "Tubing_ExportBenderTemplate",
     "Tubing_ExportNotchTemplate",
+    "Tubing_ExportPlates",
 ]
 
 MENU = list(TOOLBAR)
-
-# Written but not registered, because they do not do what their names
-# say yet. Move a command into TOOLBAR once it works.
-UNFINISHED = [
-    "Tubing_CreateLanding",
-    "Tubing_SetLandingKind",
-]
 
 
 def icon_path(name):

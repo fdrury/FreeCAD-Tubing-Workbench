@@ -132,8 +132,13 @@ def shape_of(obj):
         raise PathError(f"{obj.Label} has no lines to follow")
     if shape.Faces:
         raise PathError(f"{obj.Label} is a surface or solid, not a sketch or wire")
-    shape = shape.copy()
-    shape.Placement = _container(obj) * shape.Placement
+    return global_shape(obj)
+
+
+def global_shape(obj):
+    """A copy of an object's Shape in global coordinates."""
+    shape = obj.Shape.copy()
+    shape.Placement = container(obj) * shape.Placement
     return shape
 
 
@@ -155,11 +160,11 @@ def place(obj, shape):
 
 def relative_to(shape, obj):
     """Move a global shape into the Body or Part that holds `obj`."""
-    shape.Placement = _container(obj).inverse() * shape.Placement
+    shape.Placement = container(obj).inverse() * shape.Placement
     return shape
 
 
-def _container(obj):
+def container(obj):
     """Placement of whatever Body or Part `obj` sits in."""
     return obj.getGlobalPlacement() * obj.Placement.inverse()
 

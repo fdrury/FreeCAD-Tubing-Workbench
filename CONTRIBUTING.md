@@ -42,13 +42,11 @@ We follow FreeCAD's own conventions:
 
 - Python 3.10+, PEP 8, max line length 99.
 - Document objects live in their own module under `tubing/`.
-- Geometry helpers that are reused across objects (corner cutouts,
-  dimple dies, lightening holes) live in `tubing/gusset.py` for now;
-  if the list grows, we'll spin out `tubing/features.py`.
+- `tubing/plate.py` builds flat plates for gussets and landings;
+  `tubing/dxf.py` writes their cutting patterns.
 - `tubing/path.py` turns a sketch or wire into straights and bends.
 - `tubing/notch.py` works out notches; `tubing/notch_pdf.py` draws them.
-- Commands that do not work yet stay in `UNFINISHED` in
-  `tubing/workbench.py`, off the toolbar.
+- Only commands that work go on the toolbar, in `tubing/workbench.py`.
 - Bend math and die calibration live in `tubing/bend.py`; the method is
   described in `docs/die-calibration.md`. All angles in degrees at the
   module boundary; convert to radians internally.

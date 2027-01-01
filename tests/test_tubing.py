@@ -27,7 +27,8 @@ import FreeCAD
 import Part
 from FreeCAD import Vector as V
 
-from tubing import bend, cage, die, export, gusset, landing, mirror, notch, path, plate, tube
+from tubing import (
+    bend, cage, die, dxf, export, gusset, landing, mirror, notch, path, plate, tube)
 
 CLR = 139.7
 ARC90 = math.pi / 2 * CLR
@@ -246,7 +247,7 @@ class Notches(unittest.TestCase):
             self.assertLessEqual(y_cut, y_out)
 
     def notch(self, branch, *mains):
-        found = notch.notches((branch, self.OD, self.WALL), [(m, 44.45, 3) for m in mains])
+        found = notch.notches((branch, self.OD, self.WALL), [notch.TubeSurface(m, 44.45) for m in mains])
         for f in found:
             self.check(branch, mains, f)
         return [f.end for f in found]
@@ -280,6 +281,23 @@ class Notches(unittest.TestCase):
         self.assertEqual(self.notch(self.layout((0, 0, 0), (600, 100, 0)), a, b),
                          ["start", "end"])
 
+    def test_flat_landing(self):
+        # A tube leaning 30 degrees from upright, run through a floor at z = 5.
+        lean = math.radians(30)
+        tip = V(0, 0, -20)
+        branch = self.layout(tuple(tip), tuple(tip + V(math.sin(lean), 0, math.cos(lean)) * 400))
+        found, = notch.notches((branch, self.OD, self.WALL),
+                               [notch.FlatSurface(V(0, 0, 5), V(0, 0, 1), "start")])
+        up = branch.elements[0].direction * -1
+        index = (V(0, 0, 1) - up * up.z).normalize()
+        for x, y in found.outside:
+            turn = FreeCAD.Rotation(up, math.degrees(x / (self.OD / 2)))
+            p = tip + turn.multVec(index) * (self.OD / 2) + up * y
+            self.assertAlmostEqual(p.z, 5, 4)
+        with self.assertRaisesRegex(notch.NotchError, "through its landing"):
+            notch.notches((branch, self.OD, self.WALL),
+                          [notch.FlatSurface(V(0, 0, -20), V(0, 0, 1), "start")])
+
     def test_rejections(self):
         main = self.layout((0, -500, 0), (0, 500, 0))
         for text, points, od in (
@@ -288,7 +306,7 @@ class Notches(unittest.TestCase):
                 ("misses", ((0, 0, 15), (400, 0, 15)), 38.1),
                 ("too close", ((0, 0, 0), (145, 0, 0), (145, 400, 0)), 38.1)):
             with self.assertRaisesRegex(notch.NotchError, text):
-                notch.notches((self.layout(*points), od, 3), [(main, 44.45, 3)])
+                notch.notches((self.layout(*points), od, 3), [notch.TubeSurface(main, 44.45)])
         self.assertEqual(self.notch(self.layout((100, 0, 0), (400, 0, 0)), main), [])
 
 
@@ -503,6 +521,156 @@ class Objects(unittest.TestCase):
         with self.assertRaisesRegex(plate.PlateError, "there is 478.0 mm"):
             gusset.plate(corner, 480, 50, 10, 5, 5, 2)
 
+    def floor(self, z=0.0):
+        """A chassis tub whose top face is at height z."""
+        box = self.doc.addObject("Part::Box", "Floor")
+        box.Length, box.Width, box.Height = 2000, 2000, 10
+        box.Placement.Base = V(-1000, -1000, z - 10)
+        self.doc.recompute()
+        face = next(f"Face{i}" for i, f in enumerate(box.Shape.Faces, 1)
+                    if abs(f.CenterOfMass.z - z) < 1e-6)
+        return box, [face]
+
+    def leaning_tube(self, through=30):
+        """Leans 30 degrees toward +X and runs `through` mm past z = 0."""
+        d = V(0.5, 0, math.cos(math.radians(30)))
+        return tube.create(self.doc, path=self.path(
+            tuple(d * (-through / d.z)), tuple(d * 600)))
+
+    def test_landing_kinds(self):
+        box, face = self.floor()
+        t = self.leaning_tube()
+        made = landing.create(self.doc, t, (box, face), landing.nearest_end(t, (box, face)))
+        self.assertEqual(made.TubeEnd, "Start")
+        solid = {"Plate": 101.6 * 101.6, "Block": 101.6 * 101.6}
+        heights = {"Plate": 3.048, "Box": 25.4, "Block": 25.4}
+        made.CornerRadius = 0
+        for kind, height in heights.items():
+            made.Kind = kind
+            self.doc.recompute()
+            self.assertTrue(made.isValid() and made.Shape.isValid(), kind)
+            b = made.Shape.BoundBox
+            self.assertAlmostEqual(b.ZMin, 0, 6)
+            self.assertAlmostEqual(b.ZMax, height, 6)
+            # Centered where the centerline meets the top of the landing.
+            self.assertAlmostEqual(b.Center.x, height * math.tan(math.radians(30)), 6)
+            self.assertAlmostEqual(
+                float(made.TubeOverlap), (30 + height) / math.cos(math.radians(30)), 6)
+            if kind in solid:
+                self.assertAlmostEqual(made.Shape.Volume, solid[kind] * height, 3)
+        made.Kind = "Box"
+        inner = (101.6 - 6.096) ** 2
+        for top, bottom in ((True, True), (True, False), (False, False)):
+            made.CappedTop, made.CappedBottom = top, bottom
+            self.doc.recompute()
+            self.assertAlmostEqual(
+                made.Shape.Volume,
+                101.6 ** 2 * 25.4 - inner * (25.4 - 3.048 * (top + bottom)), 3)
+
+    def test_landing_in_moved_containers(self):
+        box, face = self.floor()
+        part = self.doc.addObject("App::Part", "Chassis")
+        part.Placement.Base = V(0, 0, -40)
+        part.addObject(box)
+        holder = self.doc.addObject("App::Part", "Holder")
+        holder.Placement.Base = V(500, 0, 0)
+        t = self.leaning_tube()
+        made = landing.create(self.doc, t, (box, face))
+        self.assertAlmostEqual(made.Shape.BoundBox.ZMin, -40, 6)
+        x = made.Shape.BoundBox.Center.x
+        holder.addObject(made)
+        made.touch()
+        self.doc.recompute()
+        self.assertAlmostEqual(made.Shape.BoundBox.Center.x, x - 500, 6)
+
+    def test_landing_on_a_rough_mesh(self):
+        """A scanned floor: 1 mm of noise, sloping 10 degrees, moved and nested."""
+        import random
+        import Mesh
+        rng = random.Random(1)
+        n, step = 60, 8.0
+        pts = [[V((i - n / 2) * step, (j - n / 2) * step, rng.uniform(-0.5, 0.5))
+                for j in range(n)] for i in range(n)]
+        facets = []
+        for i in range(n - 1):
+            for j in range(n - 1):
+                a, b, c, d = pts[i][j], pts[i + 1][j], pts[i + 1][j + 1], pts[i][j + 1]
+                facets += [a, b, c, a, c, d]
+        scan = self.doc.addObject("Mesh::Feature", "Scan")
+        scan.Mesh = Mesh.Mesh(facets)
+        scan.Placement = FreeCAD.Placement(V(0, 0, 7), FreeCAD.Rotation(V(0, 1, 0), 10))
+        part = self.doc.addObject("App::Part", "Chassis")
+        part.Placement.Base = V(0, 0, 100)
+        part.addObject(scan)
+        t = tube.create(self.doc, path=self.path((0, 0, 90), (0, 0, 700)))
+        made = landing.create(self.doc, t, (scan, []), landing.nearest_end(t, (scan, [])))
+        self.assertTrue(made.isValid())
+        seat = landing.seat_of(made)
+        true = V(math.sin(math.radians(10)), 0, math.cos(math.radians(10)))
+        self.assertLess(math.degrees(seat.normal.getAngle(true)), 1.0)
+        self.assertAlmostEqual(seat.center.z, 107, 0)
+
+    def test_landing_rejections(self):
+        box, face = self.floor()
+        made = landing.create(self.doc, self.leaning_tube(), (box, face))
+        made.Length = 50
+        self.doc.recompute()
+        self.assertFalse(made.isValid())
+        self.assertTrue(made.Shape.isNull())
+        made.Rotation = 90
+        self.doc.recompute()
+        self.assertTrue(made.isValid())
+        layout = tube.layout(self.leaning_tube())
+        for text, end, surface in (
+                ("does not reach", V(5000, 0, 100), (box, face)),
+                ("almost along", V(900, 0, 20), (box, face)),
+                ("pick a face", V(0, 0, 100), (box, ["Edge1"]))):
+            layout = path.analyze(poly(tuple(end), (0, 0, 0) if "along" in text
+                                       else tuple(end + V(0, 0, 100))).Edges, CLR)
+            with self.assertRaisesRegex(landing.LandingError, text):
+                landing.Seat(layout, "End", surface, 3, 50)
+
+    def test_dxf_reads_back(self):
+        import Import
+        a, b = (tube.create(self.doc, path=self.path(*p)) for p in (
+            ((0, 0, 0), (500, 0, 0)), ((0, 0, 0), (200, 400, 0))))
+        g = gusset.create(self.doc, a, b)
+        g.HoleDiameter = 15
+        box, face = self.floor(-50)
+        made = landing.create(self.doc, tube.create(
+            self.doc, path=self.path((0, 0, -50), (0, 0, 300))), (box, face))
+        self.doc.recompute()
+        plates = [(gusset.flat_plate(g), "Gusset \u00e9", "1020"),
+                  (landing.flat_plate(made), "Floor", "1020")]
+        with tempfile.TemporaryDirectory() as folder:
+            name = os.path.join(folder, "p.dxf")
+            dxf.write(name, plates)
+            with open(name, encoding="ascii") as f:
+                lines = f.read().split("\n")
+            back = FreeCAD.newDocument("DxfBack")
+            try:
+                Import.readDXF(name, back.Name)
+                back.recompute()
+                edges = [e for o in back.Objects if hasattr(o, "Shape") and not o.Shape.isNull()
+                         for e in o.Shape.Edges]
+            finally:
+                FreeCAD.closeDocument(back.Name)
+        self.assertEqual(lines.count("CIRCLE"), 1)
+        want = sum(p.outline.Length for p, _, _ in plates) + math.pi * 15
+        self.assertAlmostEqual(sum(e.Length for e in edges), want, 2)
+        made.Kind = "Box"
+        self.assertIsNone(landing.flat_plate(made))
+
+    def test_dxf_marks_flared_holes_without_a_circle(self):
+        p = plate.Plate(Plates.SQUARE, [0] * 4, 2, (V(50, 50, 0), 30, 5))
+        with tempfile.TemporaryDirectory() as folder:
+            name = os.path.join(folder, "p.dxf")
+            dxf.write(name, [(p, "Plate", "steel")])
+            with open(name, encoding="ascii") as f:
+                lines = f.read().split("\n")
+        self.assertNotIn("CIRCLE", lines)
+        self.assertEqual(lines.count(dxf.FLARED), 2)
+
     def test_mirror_follows_its_source(self):
         t = tube.create(self.doc, path=self.path(
             (100, 0, 0), (100, 0, 900), (400, 200, 1300), (1300, 100, 1250)))
@@ -601,11 +769,6 @@ class Objects(unittest.TestCase):
             t.Die.CenterlineRadius = 138
             self.doc.recompute()
             self.assertAlmostEqual(t.Bends[0]["clr_mm"], 138, 6)
-
-    def test_unfinished_objects_fail_visibly(self):
-        obj = landing.create(self.doc, tube=self.l_tube())
-        self.assertFalse(obj.isValid())
-        self.assertTrue(obj.Shape.isNull())
 
     def test_exports(self):
         t = self.l_tube()
