@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<package format="1" xmlns="https://wiki.freecad.org/Package_Metadata">
+  <name>Tubing</name>
+  <description>
+    Parametric tubing for roll cages, frames, and tubular structures.
+    Bend tables, cutsheet export, bender templates, fish-mouth notch
+    templates, and configurable mirror-plane symmetry.
+  </description>
+  <version>0.0.1</version>
+  <date>2026-05-21</date>
+  <maintainer email="drury@ieee.org">Fred Drury</maintainer>
+  <license file="LICENSE">LGPL-2.1-or-later</license>
+  <url type="repository" branch="main">https://github.com/Pylon-Motorsports/FreeCAD-Tubing-Workbench</url>
+  <url type="bugtracker">https://github.com/Pylon-Motorsports/FreeCAD-Tubing-Workbench/issues</url>
+
+  <content>
+    <workbench gui="true">
+      <classname>TubingWorkbench</classname>
+      <subdirectory>tubing</subdirectory>
+      <description>Tubing workbench.</description>
+      <icon>tubing/resources/icons/workbench.svg</icon>
+    </workbench>
+  </content>
+
+  <depend condition="$version &gt;= '0.21'">freecad</depend>
+  <depend>Part</depend>
+  <depend>Draft</depend>
+  <depend>Sketcher</depend>
+
+  <tag>tubing</tag>
+  <tag>roll cage</tag>
+  <tag>frame</tag>
+  <tag>weldment</tag>
+  <tag>bending</tag>
+</package>
