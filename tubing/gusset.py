@@ -38,6 +38,11 @@ from tubing.workbench import icon_path
 
 MIN_ANGLE = 15.0  # degrees
 
+CUTOUTS_NONE = "None"
+CUTOUTS_FREE = "Free corners"
+CUTOUTS_ALL = "All corners"
+CUTOUTS = [CUTOUTS_NONE, CUTOUTS_FREE, CUTOUTS_ALL]
+
 
 class GussetError(ValueError):
     """These tubes do not form a corner that can take a gusset."""
@@ -114,14 +119,27 @@ def corners(layout_a, radius_a, layout_b, radius_b, thickness=0.0):
     return sorted(found, key=lambda c: round(c.angle, 3))
 
 
-def plate(corner, leg_a, leg_b, tip, relief, radius, thickness, hole=0.0, flare=0.0):
-    """The Plate for a Corner, in the coordinates of Corner.placement()."""
+def plate(corner, leg_a, leg_b, tip, relief, radius, thickness, hole=0.0, flare=0.0,
+          cutouts=CUTOUTS_NONE, cutout_radius=0.0):
+    """The Plate for a Corner, in the coordinates of Corner.placement().
+
+    Cutouts are round bites where a leg's weld ends, so that the end of the
+    weld can be seen. At the inside corner one takes the place of the relief.
+    """
+    if cutouts == CUTOUTS_NONE or cutout_radius <= 0:
+        cutouts, cutout_radius = CUTOUTS_NONE, 0.0
+    inside = relief
+    if cutouts == CUTOUTS_ALL:
+        inside, relief = max(relief, cutout_radius), 0.0
     for name, leg, room in (("A", leg_a, corner.room_a), ("B", leg_b, corner.room_b)):
         if leg > room + 1e-6:
             raise PlateError(
                 f"leg {name} is too long; there is {room:.1f} mm of straight tube")
-        if leg <= relief:
-            raise PlateError(f"leg {name} must be longer than the corner relief")
+        if leg <= inside + cutout_radius:
+            raise PlateError(
+                f"leg {name} must be longer than the corner relief and cutouts together")
+    if 0 < tip <= cutout_radius:
+        raise PlateError("the corner cutouts must be smaller than the tip width")
     V = FreeCAD.Vector
     phi = math.radians(corner.angle)
     along_b = V(math.cos(phi), math.sin(phi), 0)
@@ -148,7 +166,12 @@ def plate(corner, leg_a, leg_b, tip, relief, radius, thickness, hole=0.0, flare=
         middle = V(math.cos(phi / 2), math.sin(phi / 2), 0)
         reach = tip_a.dot(out) / (math.sin(phi / 2) + middle.dot(out))
         spot = (middle * reach, hole, flare)
-    return Plate(points, radii, thickness, spot)
+    bites = []
+    if cutouts != CUTOUTS_NONE:
+        bites = [(V(leg_a, 0, 0), cutout_radius), (along_b * leg_b, cutout_radius)]
+    if cutouts == CUTOUTS_ALL:
+        bites.append((V(), inside))
+    return Plate(points, radii, thickness, spot, bites)
 
 
 def _nearest_straights(layout_a, layout_b):
@@ -190,6 +213,7 @@ class Gusset:
                  "How far a dimple die raises the edge of the hole; 0 for a plain hole")):
             obj.addProperty("App::PropertyLength", name, "Plate", tip)
             setattr(obj, name, default)
+        self._add_cutouts(obj)
         obj.addProperty("App::PropertyString", "Material", "Plate",
                         "Plate material spec").Material = "1020 sheet"
         obj.addProperty("App::PropertyAngle", "JointAngle", "Output",
@@ -198,6 +222,21 @@ class Gusset:
                         "Area of one side of the plate")
         for name in ("JointAngle", "PlateArea"):
             obj.setEditorMode(name, 1)
+
+    @staticmethod
+    def _add_cutouts(obj):
+        obj.addProperty("App::PropertyEnumeration", "CornerCutouts", "Plate",
+                        "Round inspection cutouts that show where the welds end. Free "
+                        "corners: the far end of each leg. All corners: the inside corner "
+                        "too. They shorten the welds")
+        obj.CornerCutouts = CUTOUTS
+        obj.addProperty("App::PropertyLength", "CornerCutoutRadius", "Plate",
+                        "Radius of the corner cutouts").CornerCutoutRadius = "0.25 in"
+
+    def onDocumentRestored(self, obj):
+        # Files saved before there were cutouts.
+        if not hasattr(obj, "CornerCutouts"):
+            self._add_cutouts(obj)
 
     def execute(self, obj):
         # Clear first so a failed build cannot keep an outdated plate.
@@ -240,7 +279,8 @@ def _plate_of(obj, corner):
     return plate(
         corner, float(obj.LegA), float(obj.LegB), float(obj.TipWidth),
         float(obj.CornerRelief), float(obj.CornerRadius), float(obj.Thickness),
-        float(obj.HoleDiameter), float(obj.FlareHeight))
+        float(obj.HoleDiameter), float(obj.FlareHeight),
+        obj.CornerCutouts, float(obj.CornerCutoutRadius))
 
 
 class ViewProviderGusset:

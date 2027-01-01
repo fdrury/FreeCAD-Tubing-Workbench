@@ -35,6 +35,7 @@ SAMPLES = 180  # around the tube
 WALL_SAMPLES = 5  # through the wall
 TOUCH_TOL = 1e-6  # mm
 REACH = 10.0  # tube diameters from the tip; no sensible notch is deeper
+UPRIGHT = 0.9  # a tube is upright when its direction has more Z than this
 GRAZE_TOL = 0.02  # mm; equal tubes only just touch at the sides
 
 
@@ -132,6 +133,19 @@ def notches(tube, surfaces):
     return found
 
 
+def index_direction(layout, end):
+    """From the centerline toward the index line, at one end of a tube."""
+    _, axis, _, bend = _end(layout, end)
+    if bend is not None:
+        near = bend.start if end == "start" else bend.end
+        return (near - bend.center) * (1.0 / bend.radius)
+    # Top of the tube, or the +X side of an upright one. The direction does
+    # not depend on `end`, so both ends share one line.
+    up = FreeCAD.Vector(0, 0, 1) if abs(axis.z) < UPRIGHT else FreeCAD.Vector(1, 0, 0)
+    side = up - axis * up.dot(axis)
+    return side * (1.0 / side.Length)
+
+
 # --- helpers -------------------------------------------------------------
 
 def _end(layout, end):
@@ -148,24 +162,12 @@ def _end(layout, end):
     return first.end, first.direction, first.length, bend
 
 
-def _index_direction(layout, end, axis):
-    bend = _end(layout, end)[3]
-    if bend is not None:
-        near = bend.start if end == "start" else bend.end
-        return (near - bend.center) * (1.0 / bend.radius)
-    # Top of the tube, or the +X side of an upright one. The direction does
-    # not depend on `end`, so both ends share one line.
-    up = FreeCAD.Vector(0, 0, 1) if abs(axis.z) < 0.9 else FreeCAD.Vector(1, 0, 0)
-    side = up - axis * up.dot(axis)
-    return side * (1.0 / side.Length)
-
-
 def _notch(layout, end, od, wall, mains):
     tip, axis, reach, bend = _end(layout, end)
     if bend is None:
         reach /= 2.0  # the far end may be inside the same tube
     reach = min(reach, REACH * od)
-    ref = _index_direction(layout, end, axis)
+    ref = index_direction(layout, end)
     right = axis.cross(ref)
     radii = [od / 2.0 - wall * i / (WALL_SAMPLES - 1) for i in range(WALL_SAMPLES)]
     limit = 20.0 * od

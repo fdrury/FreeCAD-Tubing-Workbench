@@ -46,6 +46,7 @@ We follow FreeCAD's own conventions:
   `tubing/dxf.py` writes their cutting patterns.
 - `tubing/path.py` turns a sketch or wire into straights and bends.
 - `tubing/notch.py` works out notches; `tubing/notch_pdf.py` draws them.
+- `tubing/inspection.py` places inspection holes on a tube.
 - Only commands that work go on the toolbar, in `tubing/workbench.py`.
 - Bend math and die calibration live in `tubing/bend.py`; the method is
   described in `docs/die-calibration.md`. All angles in degrees at the
