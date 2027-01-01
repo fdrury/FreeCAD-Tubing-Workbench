@@ -247,7 +247,8 @@ class Notches(unittest.TestCase):
             self.assertLessEqual(y_cut, y_out)
 
     def notch(self, branch, *mains):
-        found = notch.notches((branch, self.OD, self.WALL), [notch.TubeSurface(m, 44.45) for m in mains])
+        found = notch.notches((branch, self.OD, self.WALL),
+                              [notch.TubeSurface(m, 44.45) for m in mains])
         for f in found:
             self.check(branch, mains, f)
         return [f.end for f in found]
