@@ -30,7 +30,7 @@ BENDER_NOTES = [
     "Measure and mark the tube while it is still straight.",
     "Roll is relative to the previous bend. Positive is counter-clockwise when "
     "looking from the end of the tube back toward its start.",
-    "Lengths have no allowance for trimming or notching the ends.",
+    "Lengths run to the ends of the path. Notch templates cut back from there.",
 ]
 CALIBRATED_NOTE = (
     "Calibrated for {die}. Line up each mark, and point the start of the tube the "
@@ -48,10 +48,10 @@ def is_tube(obj):
     return type(getattr(obj, "Proxy", None)).__name__ == "Tube"
 
 
-def check(tubes):
+def check(tubes, action="export"):
     """Refuse to write paperwork for tubes that did not compute."""
     if not tubes:
-        raise ExportError("There are no tubes to export.")
+        raise ExportError(f"There are no tubes to {action}.")
     # When a tube's path or die fails, FreeCAD skips the tube without marking
     # it, so it still shows its old numbers. Check what it depends on too.
     bad = []

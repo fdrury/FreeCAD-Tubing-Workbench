@@ -27,7 +27,7 @@ import FreeCAD
 import Part
 from FreeCAD import Vector as V
 
-from tubing import bend, cage, die, export, gusset, landing, path, tube
+from tubing import bend, cage, die, export, gusset, landing, mirror, notch, path, tube
 
 CLR = 139.7
 ARC90 = math.pi / 2 * CLR
@@ -204,6 +204,94 @@ class Paths(unittest.TestCase):
                     path.check(shape.Edges)
 
 
+class Notches(unittest.TestCase):
+    OD, WALL = 38.1, 3.048
+
+    def layout(self, *points):
+        return path.analyze(poly(*points).Edges, CLR)
+
+    def outer(self, layout, od):
+        edge = layout.wire.Edges[0]
+        disc = Part.Face(Part.Wire(Part.makeCircle(
+            od / 2, edge.valueAt(edge.FirstParameter), edge.tangentAt(edge.FirstParameter))))
+        return layout.wire.makePipe(disc)
+
+    def check(self, branch, mains, found):
+        """Wrap the pattern round the branch and test it against solid mains."""
+        solids = [self.outer(m, 44.45) for m in mains]
+        els = branch.elements
+        if found.end == "start":
+            tip, up, bend_el = els[0].start, els[0].direction * -1, els[1:2]
+        else:
+            tip, up, bend_el = els[-1].end, els[-1].direction, els[-2:-1]
+        self.assertEqual(found.on_bend, bool(bend_el))
+        if bend_el:
+            b = bend_el[0]
+            index = ((b.start if found.end == "start" else b.end) - b.center).normalize()
+        else:
+            index = (V(0, 0, 1) - up * up.z).normalize()
+
+        def inside(x, r, y):
+            # Seen from outside with `up` upward, rightward is up x outward.
+            turn = FreeCAD.Rotation(up, math.degrees(x / (self.OD / 2)))
+            p = tip + turn.multVec(index) * r + up * y
+            return any(s.isInside(p, 1e-7, True) for s in solids)
+
+        radii = [self.OD / 2 - self.WALL * i / 4 for i in range(5)]
+        for (x, y_cut), (_, y_out) in list(zip(found.cut, found.outside))[::9]:
+            self.assertFalse(any(inside(x, r, y_cut - 0.01) for r in radii), x)
+            self.assertTrue(any(inside(x, r, y_cut + 0.01) for r in radii), x)
+            self.assertFalse(inside(x, radii[0], y_out - 0.01), x)
+            self.assertTrue(inside(x, radii[0], y_out + 0.01), x)
+            self.assertLessEqual(y_cut, y_out)
+
+    def notch(self, branch, *mains):
+        found = notch.notches((branch, self.OD, self.WALL), [(m, 44.45, 3) for m in mains])
+        for f in found:
+            self.check(branch, mains, f)
+        return [f.end for f in found]
+
+    def test_angled_joint(self):
+        main = self.layout((0, -500, 0), (0, 500, 0))
+        self.assertEqual(self.notch(self.layout((0, 0, 0), (400, 300, 0)), main), ["start"])
+        self.assertEqual(self.notch(self.layout((400, 300, 0), (0, 0, 0)), main), ["end"])
+
+    def test_bent_branch_and_off_center_joint(self):
+        main = self.layout((0, -500, 0), (0, 500, 0))
+        branch = self.layout((700, 500, 400), (400, 100, 0), (0, 0, 2))
+        self.assertEqual(self.notch(branch, main), ["end"])
+
+    def test_landing_on_a_bend_and_on_two_tubes(self):
+        hoop = self.layout((0, -500, 0), (0, 0, 0), (0, 0, 500))
+        middle = hoop.elements[1].point(0.5)
+        self.assertEqual(self.notch(self.layout(tuple(middle), (400, -60, 50)), hoop), ["start"])
+        a = self.layout((0, -500, 0), (0, 500, 0))
+        b = self.layout((0, -300, -400), (0, 300, 400))
+        self.assertEqual(self.notch(self.layout((0, 0, 0), (400, 200, 200)), a, b), ["start"])
+
+    def test_diagonal_with_both_ends_on_one_hoop(self):
+        hoop = self.layout((-600, 0, 0), (-600, 0, 1150), (600, 0, 1150), (600, 0, 0))
+        self.assertEqual(self.notch(self.layout((-600, 0, 300), (0, 0, 1150)), hoop),
+                         ["start", "end"])
+
+    def test_both_ends(self):
+        a = self.layout((0, -500, 0), (0, 500, 0))
+        b = self.layout((600, -500, 0), (600, 500, 0))
+        self.assertEqual(self.notch(self.layout((0, 0, 0), (600, 100, 0)), a, b),
+                         ["start", "end"])
+
+    def test_rejections(self):
+        main = self.layout((0, -500, 0), (0, 500, 0))
+        for text, points, od in (
+                ("too short", ((15, 0, 0), (400, 0, 0)), 38.1),
+                ("misses", ((0, 0, 0), (400, 0, 0)), 60.0),
+                ("misses", ((0, 0, 15), (400, 0, 15)), 38.1),
+                ("too close", ((0, 0, 0), (145, 0, 0), (145, 400, 0)), 38.1)):
+            with self.assertRaisesRegex(notch.NotchError, text):
+                notch.notches((self.layout(*points), od, 3), [(main, 44.45, 3)])
+        self.assertEqual(self.notch(self.layout((100, 0, 0), (400, 0, 0)), main), [])
+
+
 class Objects(unittest.TestCase):
     def setUp(self):
         self.doc = FreeCAD.newDocument("TubingTest")
@@ -309,6 +397,55 @@ class Objects(unittest.TestCase):
         d.CenterlineRadius = 145
         self.doc.recompute()
         self.assertAlmostEqual(t.Bends[0]["clr_mm"], 145, 6)
+
+    def test_mirror_follows_its_source(self):
+        t = tube.create(self.doc, path=self.path(
+            (100, 0, 0), (100, 0, 900), (400, 200, 1300), (1300, 100, 1250)))
+        t.Die = self.die()
+        m = tube.create_mirror(t, "YZ")
+
+        def compare():
+            self.assertTrue(m.isValid())
+            a, b = t.Shape.CenterOfMass, m.Shape.CenterOfMass
+            self.assertLess((V(-a.x, a.y, a.z) - b).Length, 1e-6)
+            self.assertAlmostEqual(float(t.DevelopedLength), float(m.DevelopedLength), 6)
+            for x, y in zip(t.Bends, m.Bends):
+                self.assertAlmostEqual(x["angle_deg"], y["angle_deg"], 6)
+                self.assertAlmostEqual(x["rotation_deg"], -y["rotation_deg"], 6)
+            self.assertNotAlmostEqual(t.Bends[1]["rotation_deg"], 0, 0)
+
+        compare()
+        t.Path.Shape = poly((150, 0, 0), (150, 0, 900), (500, 200, 1300), (1300, 50, 1250))
+        t.WallThickness = 2
+        self.doc.recompute()
+        compare()
+        self.assertEqual(float(m.WallThickness), 2.0)
+        t.WallThickness = 50
+        self.doc.recompute()
+        with self.assertRaisesRegex(export.ExportError, "because of"):
+            export.cutsheet_rows([m])
+
+    def test_mirror_custom_plane_and_container(self):
+        t = self.l_tube()
+        datum = self.doc.addObject("Part::Plane", "Datum")
+        datum.Placement = FreeCAD.Placement(V(0, -100, 0), FreeCAD.Rotation(V(1, 0, 0), 90))
+        part = self.doc.addObject("App::Part", "Part")
+        part.Placement.Base = V(0, 0, 50)
+        m = tube.create_mirror(t, "Custom", datum)
+        part.addObject(m)
+        m.touch()
+        self.doc.recompute()
+        a, b = t.Shape.CenterOfMass, m.Shape.CenterOfMass
+        self.assertLess((V(a.x, -200 - a.y, a.z - 50) - b).Length, 1e-6)
+        m.MirrorPlaneObject = None
+        self.assert_failed(m)
+
+    def test_symmetric_tube_is_recognised(self):
+        hoop = self.path((-600, 0, 0), (-600, 0, 900), (600, 0, 900), (600, 0, 0))
+        layout = tube.layout(tube.create(self.doc, path=hoop))
+        self.assertTrue(mirror.is_symmetric(layout, *mirror.plane("YZ", None)))
+        self.assertTrue(mirror.is_symmetric(layout, *mirror.plane("XZ", None)))
+        self.assertFalse(mirror.is_symmetric(layout, *mirror.plane("XY", None)))
 
     def test_bad_die_blocks_export(self):
         t = self.l_tube()

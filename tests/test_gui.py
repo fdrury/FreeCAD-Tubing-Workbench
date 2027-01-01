@@ -122,6 +122,41 @@ class Commands(unittest.TestCase):
         self.assertEqual(self.messages, [])
         self.assertEqual(self.doc.UndoNames[0], "Create Die")
 
+    def wire(self, *points):
+        w = self.doc.addObject("Part::Feature", "Wire")
+        w.Shape = Part.makePolygon([V(*p) for p in points])
+        return w
+
+    def test_mirror_cage(self):
+        self.run_with("Tubing_CreateCage")
+        cage = self.doc.Cage
+        hoop = self.wire((-600, 0, 0), (-600, 0, 900), (600, 0, 900), (600, 0, 0))
+        leg = self.wire((600, 0, 600), (600, 900, 600), (600, 1200, 0))
+        self.run_with("Tubing_CreateTube", cage, hoop, leg)
+        self.run_with("Tubing_MirrorTube", cage)
+        self.assertEqual(len(cage.Group), 3)
+        self.assertEqual(self.messages, ["Not mirrored: Tube is already symmetric."])
+        self.assertEqual(self.doc.UndoNames[0], "Mirror Tube")
+        self.messages.clear()
+        self.run_with("Tubing_MirrorTube", cage)
+        self.assertEqual(len(cage.Group), 3)
+        self.assertIn("already has a mirror image", self.messages[0])
+
+    def test_notch_template(self):
+        self.run_with("Tubing_CreateTube", self.wire((0, -500, 0), (0, 500, 0)),
+                      self.wire((0, 0, 0), (400, 300, 0)))
+        main, branch = self.doc.Tube, self.doc.Tube001
+        for first, second in ((main, branch), (branch, main)):
+            with tempfile.TemporaryDirectory() as folder:
+                self.filename = os.path.join(folder, "n.pdf")
+                self.run_with("Tubing_ExportNotchTemplate", first, second)
+                self.assertEqual(self.messages, [])
+                with open(self.filename, "rb") as f:
+                    self.assertEqual(f.read(4), b"%PDF")
+        self.filename = os.path.join(tempfile.gettempdir(), "no", "such", "folder.pdf")
+        self.run_with("Tubing_ExportNotchTemplate", branch, main)
+        self.assertEqual(len(self.messages), 1)
+
     def test_exports(self):
         self.run_with("Tubing_ExportCutsheet")
         self.assertEqual(len(self.messages), 1)

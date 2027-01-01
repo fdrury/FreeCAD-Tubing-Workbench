@@ -35,6 +35,7 @@ or cutsheet output.
   dimple dies, lightening holes) live in `tubing/gusset.py` for now;
   if the list grows, we'll spin out `tubing/features.py`.
 - `tubing/path.py` turns a sketch or wire into straights and bends.
+- `tubing/notch.py` works out notches; `tubing/notch_pdf.py` draws them.
 - Commands that do not work yet stay in `UNFINISHED` in
   `tubing/workbench.py`, off the toolbar.
 - Bend math and die calibration live in `tubing/bend.py`; the method is

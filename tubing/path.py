@@ -49,12 +49,22 @@ class Layout:
                 the previous bend, right-handed about the direction of
                 travel from start to end (0 for the first bend)
     wire        the centerline, with sharp corners rounded
+    elements    the lines and bends of the centerline, in order
     """
 
-    def __init__(self, straights, bends, wire):
+    def __init__(self, straights, bends, wire, elements):
         self.straights = straights
         self.bends = bends
         self.wire = wire
+        self.elements = elements
+
+    def points(self):
+        """Ends and middles of every line and bend, in order."""
+        out = [self.elements[0].start]
+        for el in self.elements:
+            middle = el.point(0.5) if isinstance(el, _Bend) else (el.start + el.end) * 0.5
+            out += [middle, el.end]
+        return out
 
 
 class _Line:
@@ -69,6 +79,12 @@ class _Line:
     def length(self):
         # Signed, so a line trimmed past its own end comes out negative.
         return (self.end - self.start).dot(self.direction)
+
+    def distance(self, p, before=0.0, after=0.0):
+        """Distance from p, with the line extended by `before` and `after`."""
+        along = (p - self.start).dot(self.direction)
+        along = min(max(along, -before), self.length + after)
+        return (p - self.start - self.direction * along).Length
 
 
 class _Bend:
@@ -92,6 +108,14 @@ class _Bend:
     def end(self):
         return self.point(1.0)
 
+    def distance(self, p):
+        x = _unit(self.start - self.center)
+        rel = p - self.center
+        u, v = rel.dot(x), rel.dot(self.normal.cross(x))
+        if math.atan2(v, u) % (2.0 * math.pi) <= self.angle:
+            return math.hypot(math.hypot(u, v) - self.radius, rel.dot(self.normal))
+        return min((p - self.start).Length, (p - self.end).Length)
+
     @property
     def tangent_in(self):
         return _unit(self.normal.cross(self.start - self.center))
@@ -101,12 +125,8 @@ class _Bend:
         return _unit(self.normal.cross(self.end - self.center))
 
 
-def edges_of(obj, inside=None):
-    """Edges of a document object usable as a path, or PathError.
-
-    Coordinates are global, or relative to the Body or Part holding the
-    object `inside` when that is given.
-    """
+def shape_of(obj):
+    """Shape of a path object in global coordinates, or PathError."""
     shape = getattr(obj, "Shape", None)
     if shape is None or shape.isNull() or not shape.Edges:
         raise PathError(f"{obj.Label} has no lines to follow")
@@ -114,9 +134,18 @@ def edges_of(obj, inside=None):
         raise PathError(f"{obj.Label} is a surface or solid, not a sketch or wire")
     shape = shape.copy()
     shape.Placement = _container(obj) * shape.Placement
-    if inside is not None:
-        shape.Placement = _container(inside).inverse() * shape.Placement
-    return shape.Edges
+    return shape
+
+
+def edges_of(obj):
+    """Edges of a document object usable as a path, in global coordinates."""
+    return shape_of(obj).Edges
+
+
+def relative_to(shape, obj):
+    """Move a global shape into the Body or Part that holds `obj`."""
+    shape.Placement = _container(obj).inverse() * shape.Placement
+    return shape
 
 
 def _container(obj):
@@ -151,7 +180,7 @@ def analyze(edges, clr):
         })
         straights.append(0.0)
         previous = el
-    return Layout(straights, bends, _wire(elements))
+    return Layout(straights, bends, _wire(elements), elements)
 
 
 # --- helpers -------------------------------------------------------------

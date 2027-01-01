@@ -24,8 +24,13 @@ import Part
 
 from tubing import bend as bend_mod
 from tubing import die as die_mod
+from tubing import mirror as mirror_mod
 from tubing import path as path_mod
 from tubing.workbench import icon_path
+
+
+# What a mirrored tube takes over from the tube it mirrors.
+SHARED = ("OuterDiameter", "WallThickness", "Die", "BendRadius", "Material")
 
 
 class Tube:
@@ -35,6 +40,9 @@ class Tube:
     never entered by hand: they are derived from the Path each time the
     tube recomputes, so the cutsheet and bender sheet always describe
     the shape on screen.
+
+    A tube with MirrorOf set has no Path or sizes of its own. It takes
+    them from the other tube, reflected, and so follows its changes.
     """
 
     Type = "Tubing::Tube"
@@ -58,6 +66,14 @@ class Tube:
         obj.addProperty("App::PropertyString", "Material", "Tube",
                         "Material spec (DOM 1020, 4130, etc.)").Material = "DOM 1020"
 
+        obj.addProperty("App::PropertyLinkGlobal", "MirrorOf", "Mirror",
+                        "Tube this one is a mirror image of")
+        obj.addProperty("App::PropertyLinkGlobal", "MirrorPlaneObject", "Mirror",
+                        "Datum plane used when MirrorPlane is Custom")
+        obj.addProperty("App::PropertyEnumeration", "MirrorPlane", "Mirror",
+                        "Plane to mirror across")
+        obj.MirrorPlane = mirror_mod.PLANES
+
         obj.addProperty("App::PropertyLength", "DevelopedLength", "Output",
                         "Cut length including bend allowance")
         obj.addProperty("App::PropertyStringList", "BendTable", "Output",
@@ -72,10 +88,23 @@ class Tube:
                         "Derived: straight lengths in mm, one more than Bends")
         obj.Bends = []
         obj.Straights = []
+        self._update_editor_modes(obj)
 
     def onChanged(self, obj, prop):
-        if prop == "Die" and hasattr(obj, "Die"):
-            obj.setEditorMode("BendRadius", 1 if obj.Die else 0)
+        # Straights is added last; before that the object is half built.
+        if prop in ("Die", "MirrorOf") and hasattr(obj, "Straights"):
+            self._update_editor_modes(obj)
+
+    def _update_editor_modes(self, obj):
+        editable, read_only, hidden = 0, 1, 2
+        mirrored = obj.MirrorOf is not None
+        for prop in SHARED:
+            obj.setEditorMode(prop, read_only if mirrored else editable)
+        if obj.Die is not None:
+            obj.setEditorMode("BendRadius", read_only)
+        obj.setEditorMode("Path", hidden if mirrored else editable)
+        for prop in ("MirrorOf", "MirrorPlane", "MirrorPlaneObject"):
+            obj.setEditorMode(prop, editable if mirrored else hidden)
 
     def execute(self, obj):
         # Clear first: a tube that fails must not keep an old shape or
@@ -86,8 +115,9 @@ class Tube:
         obj.Bends = []
         obj.Straights = []
 
-        if obj.Path is None:
-            raise path_mod.PathError(f"{obj.Label}: no Path set")
+        if obj.MirrorOf is not None:
+            for prop in SHARED:
+                setattr(obj, prop, getattr(obj.MirrorOf, prop))
         od = float(obj.OuterDiameter)
         wall = float(obj.WallThickness)
         die = obj.Die
@@ -102,7 +132,8 @@ class Tube:
             raise ValueError(
                 f"{obj.Label}: wall thickness must be more than 0 and less than half the OD")
 
-        layout = path_mod.analyze(path_mod.edges_of(obj.Path, inside=obj), clr)
+        centerline = path_mod.relative_to(_path_shape(obj), obj)
+        layout = path_mod.analyze(centerline.Edges, clr)
         for i, b in enumerate(layout.bends, 1):
             if b["clr_mm"] <= od / 2.0:
                 raise ValueError(f"{obj.Label}: bend {i} radius must be more than half the OD")
@@ -125,6 +156,21 @@ class Tube:
             for row in bender_rows(obj)
         ]
         obj.DevelopedLength = cut
+
+
+def layout(obj):
+    """Layout of a Tube in global coordinates."""
+    return path_mod.analyze(_path_shape(obj).Edges, float(obj.BendRadius))
+
+
+def _path_shape(obj):
+    """The path a Tube follows, in global coordinates."""
+    if obj.MirrorOf is not None:
+        base, normal = mirror_mod.plane(obj.MirrorPlane, obj.MirrorPlaneObject)
+        return _path_shape(obj.MirrorOf).mirror(base, normal)
+    if obj.Path is None:
+        raise path_mod.PathError(f"{obj.Label}: no Path set")
+    return path_mod.shape_of(obj.Path)
 
 
 def bender_rows(obj):
@@ -177,5 +223,22 @@ def create(doc, path=None, name="Tube", cage=None):
         obj.Die = cage.DefaultDie
         cage.addObject(obj)
     obj.Path = path
+    doc.recompute()
+    return obj
+
+
+def create_mirror(source, plane, plane_object=None, cage=None):
+    """Add a Tube that stays the mirror image of `source`."""
+    doc = source.Document
+    obj = doc.addObject("Part::FeaturePython", "Tube")
+    Tube(obj)
+    if FreeCAD.GuiUp:
+        ViewProviderTube(obj.ViewObject)
+    obj.Label = f"{source.Label} mirrored"
+    obj.MirrorPlane = plane
+    obj.MirrorPlaneObject = plane_object
+    obj.MirrorOf = source
+    if cage is not None:
+        cage.addObject(obj)
     doc.recompute()
     return obj

@@ -25,8 +25,10 @@ TOOLBAR = [
     "Tubing_CreateDie",
     "Tubing_CreateCage",
     "Tubing_CreateTube",
+    "Tubing_MirrorTube",
     "Tubing_ExportCutsheet",
     "Tubing_ExportBenderTemplate",
+    "Tubing_ExportNotchTemplate",
 ]
 
 MENU = list(TOOLBAR)
@@ -34,13 +36,10 @@ MENU = list(TOOLBAR)
 # Written but not registered, because they do not do what their names
 # say yet. Move a command into TOOLBAR once it works.
 UNFINISHED = [
-    "Tubing_SetSymmetry",
-    "Tubing_MirrorTube",
     "Tubing_CreateGusset",
     "Tubing_AddDimpleDie",
     "Tubing_CreateLanding",
     "Tubing_SetLandingKind",
-    "Tubing_ExportNotchTemplate",
 ]
 
 

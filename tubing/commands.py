@@ -29,6 +29,9 @@ from tubing import die as die_mod
 from tubing import export as export_mod
 from tubing import gusset as gusset_mod
 from tubing import landing as landing_mod
+from tubing import mirror as mirror_mod
+from tubing import notch as notch_mod
+from tubing import notch_pdf
 from tubing import path as path_mod
 from tubing.workbench import TOOLBAR, icon_path
 
@@ -43,6 +46,12 @@ def _active_doc():
 def _selected(proxy_name):
     return [o for o in FreeCADGui.Selection.getSelection()
             if type(getattr(o, "Proxy", None)).__name__ == proxy_name]
+
+
+def _cage_of(tube):
+    return next((o for o in tube.InList
+                 if type(getattr(o, "Proxy", None)).__name__ == "Cage"
+                 and tube in o.Group), None)
 
 
 def _selected_cage():
@@ -171,6 +180,55 @@ class CreateTube:
         return FreeCAD.ActiveDocument is not None
 
 
+class MirrorTube:
+    def GetResources(self):
+        return {"Pixmap": icon_path("mirror.svg"),
+                "MenuText": "Mirror Tube",
+                "ToolTip": "Create linked mirror images of the selected tubes, or of every "
+                           "tube in the selected Cage, across the Cage's mirror plane"}
+
+    def Activated(self):
+        tubes = _selected("Tube")
+        for cage in _selected("Cage"):
+            tubes += [o for o in cage.Group if export_mod.is_tube(o)
+                      and o.MirrorOf is None and o not in tubes]
+        doc = FreeCAD.ActiveDocument
+        doc.recompute()
+        try:
+            export_mod.check(tubes, "mirror")
+            jobs, skipped = self._plan(tubes)
+        except ValueError as e:
+            _tell(str(e))
+            return
+        if jobs:
+            with _transaction(doc, "Mirror Tube"):
+                for job in jobs:
+                    tube_mod.create_mirror(*job)
+        if skipped:
+            _tell("Not mirrored: " + "; ".join(skipped) + ".")
+
+    @staticmethod
+    def _plan(tubes):
+        jobs, skipped = [], []
+        for t in tubes:
+            cage = _cage_of(t)
+            name, obj = mirror_mod.PLANES[0], None
+            if cage is not None:
+                name, obj = cage.DefaultMirrorPlane, cage.DefaultMirrorPlaneObject
+            plane = mirror_mod.plane(name, obj)
+            if any(export_mod.is_tube(o) and o.MirrorOf == t and o.MirrorPlane == name
+                   and o.MirrorPlaneObject == obj for o in t.InList):
+                skipped.append(f"{t.Label} already has a mirror image")
+            elif mirror_mod.is_symmetric(tube_mod.layout(t), *plane):
+                skipped.append(f"{t.Label} is already symmetric")
+            else:
+                jobs.append((t, name, obj, cage))
+        return jobs, skipped
+
+    def IsActive(self):
+        return bool(_selected("Tube") or _selected("Cage"))
+
+
 class ExportCutsheet:
     def GetResources(self):
         return {"Pixmap": icon_path("cutsheet.svg"),
@@ -207,52 +265,49 @@ class ExportBenderTemplate:
         return _selected_tube() is not None
 
 
+class ExportNotchTemplate:
+    def GetResources(self):
+        return {"Pixmap": icon_path("notch.svg"),
+                "MenuText": "Export Notch Template",
+                "ToolTip": "Write a true-size wrap-around template. Select the tube to "
+                           "notch first, then the tubes it lands on"}
+
+    def Activated(self):
+        FreeCAD.ActiveDocument.recompute()
+        tubes = _selected("Tube")
+        if len(tubes) < 2:
+            _tell("Select the tube to notch, then the tube or tubes it lands on.")
+            return
+        try:
+            export_mod.check(tubes)
+            shapes = [(tube_mod.layout(t), float(t.OuterDiameter), float(t.WallThickness))
+                      for t in tubes]
+            # Usually the first one; forgive the other order when only it fits.
+            for i, t in enumerate(tubes):
+                found = notch_mod.notches(shapes[i], shapes[:i] + shapes[i + 1:])
+                if found:
+                    break
+            else:
+                _tell("None of these tubes ends on another one. Run the path of the tube "
+                      "to notch to the centerline of the tube it meets.")
+                return
+        except notch_mod.NotchError as e:
+            _tell(f"Cannot notch {t.Label}: {e}.")
+            return
+        except export_mod.ExportError as e:
+            _tell(str(e))
+            return
+        others = ", ".join(o.Label for o in tubes if o is not t)
+        _export([t], f"Export Notch Template for {t.Label}", "notch.pdf", "PDF (*.pdf)",
+                lambda filename, _: notch_pdf.write(filename, t.Label, found, others))
+
+    def IsActive(self):
+        return len(_selected("Tube")) >= 2
+
+
 # --- unfinished -----------------------------------------------------------
 # Not registered; see UNFINISHED in workbench.py. Before one is enabled its
 # edits also need to go through _transaction().
-
-class SetSymmetry:
-    def GetResources(self):
-        return {"Pixmap": icon_path("symmetry.svg"),
-                "MenuText": "Configure Symmetry",
-                "ToolTip": "Set the symmetry mode and plane on the selected Cage"}
-
-    def Activated(self):
-        cage = _selected_cage()
-        if cage is None:
-            FreeCAD.Console.PrintError("Select a Cage first.\n")
-            return
-        # Placeholder: real impl opens a small Qt dialog to pick mode,
-        # plane, and optional custom datum. For now, cycle plane.
-        order = cage_mod.PLANE_CHOICES
-        i = order.index(cage.SymmetryPlane) if cage.SymmetryPlane in order else 0
-        cage.SymmetryPlane = order[(i + 1) % len(order)]
-        FreeCAD.Console.PrintMessage(
-            f"Cage symmetry plane -> {cage.SymmetryPlane}\n"
-        )
-        cage.Document.recompute()
-
-    def IsActive(self):
-        return _selected_cage() is not None
-
-
-class MirrorTube:
-    def GetResources(self):
-        return {"Pixmap": icon_path("mirror.svg"),
-                "MenuText": "Mirror Tube",
-                "ToolTip": "Force a mirror of the selected tube using its Cage's plane"}
-
-    def Activated(self):
-        t = _selected_tube()
-        if t is None:
-            return
-        FreeCAD.Console.PrintMessage(
-            f"MirrorTube stub for {t.Label}\n"
-        )
-
-    def IsActive(self):
-        return _selected_tube() is not None
-
 
 class CreateGusset:
     def GetResources(self):
@@ -373,30 +428,12 @@ class SetLandingKind:
         return FreeCAD.ActiveDocument is not None
 
 
-class ExportNotchTemplate:
-    def GetResources(self):
-        return {"Pixmap": icon_path("notch.svg"),
-                "MenuText": "Export Notch Template",
-                "ToolTip": "Export wrap-around fish-mouth template for selected joint"}
-
-    def Activated(self):
-        FreeCAD.Console.PrintMessage(
-            "Select branch tube and main tube, then run; SVG export TBD.\n"
-        )
-        # TODO: detect selected joint, call bend.fishmouth_profile,
-        # write SVG sized 1:1 for printing.
-
-    def IsActive(self):
-        return FreeCAD.ActiveDocument is not None
-
-
 COMMANDS = {
     "Tubing_CreateDie": CreateDie,
     "Tubing_CreateCage": CreateCage,
     "Tubing_CreateTube": CreateTube,
     "Tubing_ExportCutsheet": ExportCutsheet,
     "Tubing_ExportBenderTemplate": ExportBenderTemplate,
-    "Tubing_SetSymmetry": SetSymmetry,
     "Tubing_MirrorTube": MirrorTube,
     "Tubing_CreateGusset": CreateGusset,
     "Tubing_AddDimpleDie": AddDimpleDie,
