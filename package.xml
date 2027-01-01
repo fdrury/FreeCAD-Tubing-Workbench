@@ -12,8 +12,8 @@
   <date>2026-05-21</date>
   <maintainer email="drury@ieee.org">Fred Drury</maintainer>
   <license file="LICENSE">LGPL-2.1-or-later</license>
-  <url type="repository" branch="main">https://github.com/Pylon-Motorsports/FreeCAD-Tubing-Workbench</url>
-  <url type="bugtracker">https://github.com/Pylon-Motorsports/FreeCAD-Tubing-Workbench/issues</url>
+  <url type="repository" branch="main">https://github.com/fdrury/FreeCAD-Tubing-Workbench</url>
+  <url type="bugtracker">https://github.com/fdrury/FreeCAD-Tubing-Workbench/issues</url>
 
   <content>
     <workbench gui="true">
