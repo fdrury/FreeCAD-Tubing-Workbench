@@ -109,6 +109,19 @@ class Commands(unittest.TestCase):
         self.doc.undo()
         self.assertEqual((self.names("Cage"), self.names("Sketch")), ([], ["Sketch"]))
 
+    def test_die_applies_to_selection(self):
+        self.run_with("Tubing_CreateCage")
+        cage = self.doc.Cage
+        cage.DefaultOuterDiameter, cage.DefaultBendRadius = 38.1, 110
+        self.run_with("Tubing_CreateTube", self.sketch(), cage)
+        self.run_with("Tubing_CreateDie", cage, self.doc.Tube)
+        self.assertEqual((float(self.doc.Die.TubeOD), float(self.doc.Die.CenterlineRadius)),
+                         (38.1, 110.0))
+        self.assertEqual((self.doc.Tube.Die.Name, cage.DefaultDie.Name), ("Die", "Die"))
+        self.assertTrue(self.doc.Tube.isValid())
+        self.assertEqual(self.messages, [])
+        self.assertEqual(self.doc.UndoNames[0], "Create Die")
+
     def test_exports(self):
         self.run_with("Tubing_ExportCutsheet")
         self.assertEqual(len(self.messages), 1)

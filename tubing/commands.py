@@ -25,6 +25,7 @@ from PySide import QtGui
 
 from tubing import tube as tube_mod
 from tubing import cage as cage_mod
+from tubing import die as die_mod
 from tubing import export as export_mod
 from tubing import gusset as gusset_mod
 from tubing import landing as landing_mod
@@ -87,6 +88,37 @@ def _export(tubes, title, default, filters, writer):
         _tell(str(e))
         return
     FreeCAD.Console.PrintMessage(f"Wrote {filename}\n")
+
+
+class CreateDie:
+    def GetResources(self):
+        return {"Pixmap": icon_path("die.svg"),
+                "MenuText": "Create Die",
+                "ToolTip": "Create a bender Die and use it for any selected Tubes and "
+                           "Cages. Enter one test bend in its properties to calibrate it"}
+
+    def Activated(self):
+        doc = _active_doc()
+        tubes = [t for t in _selected("Tube") if t.Document is doc]
+        cages = [c for c in _selected("Cage") if c.Document is doc]
+        with _transaction(doc, "Create Die"):
+            die = die_mod.create(doc)
+            for source, od, clr in (
+                    [(t, "OuterDiameter", "BendRadius") for t in tubes]
+                    + [(c, "DefaultOuterDiameter", "DefaultBendRadius") for c in cages])[:1]:
+                die.TubeOD = getattr(source, od)
+                die.CenterlineRadius = getattr(source, clr)
+            for t in tubes:
+                t.Die = die
+            for c in cages:
+                c.DefaultDie = die
+            doc.recompute()
+        bad = [t.Label for t in tubes if not t.isValid()]
+        if bad:
+            _tell(f"{', '.join(bad)} cannot use this die. The report view says why.")
+
+    def IsActive(self):
+        return True
 
 
 class CreateCage:
@@ -359,6 +391,7 @@ class ExportNotchTemplate:
 
 
 COMMANDS = {
+    "Tubing_CreateDie": CreateDie,
     "Tubing_CreateCage": CreateCage,
     "Tubing_CreateTube": CreateTube,
     "Tubing_ExportCutsheet": ExportCutsheet,

@@ -27,13 +27,17 @@ from tubing.tube import bender_rows
 MM_PER_INCH = 25.4
 
 BENDER_NOTES = [
-    "Marks are measured along the straight, unbent tube to the point where the bend starts.",
-    "Angles are finished angles. Add your own springback allowance.",
+    "Measure and mark the tube while it is still straight.",
     "Roll is relative to the previous bend. Positive is counter-clockwise when "
     "looking from the end of the tube back toward its start.",
-    "Lengths are theoretical, with no allowance for stretch or trimming. "
-    "Check them with a test bend on your die.",
+    "Lengths have no allowance for trimming or notching the ends.",
 ]
+CALIBRATED_NOTE = (
+    "Calibrated for {die}. Line up each mark, and point the start of the tube the "
+    "same way as end A, exactly as in the test bend.")
+UNCALIBRATED_NOTE = (
+    "NOT CALIBRATED. Marks show where each bend must start, and nothing allows for "
+    "springback or stretch. Make a test bend first.")
 
 
 class ExportError(ValueError):
@@ -48,7 +52,15 @@ def check(tubes):
     """Refuse to write paperwork for tubes that did not compute."""
     if not tubes:
         raise ExportError("There are no tubes to export.")
-    bad = [t.Label for t in tubes if not t.isValid() or t.Shape.isNull()]
+    # When a tube's path or die fails, FreeCAD skips the tube without marking
+    # it, so it still shows its old numbers. Check what it depends on too.
+    bad = []
+    for t in tubes:
+        failed = [o.Label for o in t.OutListRecursive if not o.isValid()]
+        if failed:
+            bad.append(f"{t.Label} (because of {', '.join(failed)})")
+        elif not t.isValid() or t.Shape.isNull() or "Touched" in t.State:
+            bad.append(t.Label)
     if bad:
         raise ExportError("Fix these tubes first, they have errors: " + ", ".join(bad))
 
@@ -67,6 +79,7 @@ def cutsheet_rows(tubes):
             "cut_length_mm": _mm(t.DevelopedLength),
             "cut_length_in": _inch(t.DevelopedLength),
             "bends": len(t.Bends),
+            "calibrated_die": t.Die.Label if _calibrated(t) else "",
         })
     return rows
 
@@ -80,6 +93,10 @@ def bender_sheet_rows(tubes):
     rows = []
     for t in tubes:
         for b in bender_rows(t):
+            if b["distance_from_start_mm"] < 0 or b["distance_from_end_mm"] < 0:
+                raise ExportError(
+                    f"{t.Label}: the mark for bend {b['index']} falls off the end of the "
+                    "tube. Lengthen that leg and trim it after bending.")
             rows.append({
                 "label": t.Label,
                 "bend": b["index"],
@@ -87,10 +104,12 @@ def bender_sheet_rows(tubes):
                 "mark_from_start_in": _inch(b["distance_from_start_mm"]),
                 "mark_from_end_mm": _mm(b["distance_from_end_mm"]),
                 "mark_from_end_in": _inch(b["distance_from_end_mm"]),
-                "angle_deg": f"{b['angle_deg']:.1f}",
+                "finished_angle_deg": f"{b['angle_deg']:.1f}",
+                "bender_angle_deg": f"{b['bender_angle_deg']:.1f}" if _calibrated(t) else "",
                 "roll_deg": f"{b['rotation_deg']:.1f}",
                 "clr_mm": _mm(b["clr_mm"]),
                 "clr_in": _inch(b["clr_mm"]),
+                "calibrated_die": t.Die.Label if _calibrated(t) else "",
             })
     if not rows:
         raise ExportError("The selected tubes have no bends.")
@@ -108,6 +127,10 @@ def write_bender_sheet(filename, tubes):
 
 
 # --- helpers -------------------------------------------------------------
+
+def _calibrated(tube):
+    return tube.Die is not None and tube.Die.Calibrated
+
 
 def _mm(value):
     return f"{float(value):.1f}" if float(value) >= 100 else f"{float(value):.2f}"
@@ -130,7 +153,8 @@ def _write_csv(filename, rows):
 
 
 def _bender_html(tubes, rows):
-    head = ["Bend", "Mark from start", "Mark from end", "Angle", "Roll", "CLR"]
+    head = ["Bend", "Mark from start", "Mark from end", "Bend to", "Finished angle",
+            "Roll", "CLR"]
     parts = []
     for t in tubes:
         mine = [r for r, owner in zip(rows, _owners(tubes)) if owner is t]
@@ -139,6 +163,9 @@ def _bender_html(tubes, rows):
             f"<p>{html.escape(t.Material)}, OD {_both(t.OuterDiameter)}, "
             f"wall {_both(t.WallThickness)}<br>"
             f"<strong>Cut length {_both(t.DevelopedLength)}</strong></p>")
+        note = (CALIBRATED_NOTE.format(die=t.Die.Label) if _calibrated(t)
+                else UNCALIBRATED_NOTE)
+        parts.append(f"<p><strong>{html.escape(note)}</strong></p>")
         if not mine:
             parts.append("<p>No bends.</p>")
             continue
@@ -148,7 +175,8 @@ def _bender_html(tubes, rows):
                 r["bend"],
                 f"{r['mark_from_start_mm']} mm<br>{r['mark_from_start_in']} in",
                 f"{r['mark_from_end_mm']} mm<br>{r['mark_from_end_in']} in",
-                f"{r['angle_deg']}&deg;",
+                f"{r['bender_angle_deg']}&deg;" if r["bender_angle_deg"] else "?",
+                f"{r['finished_angle_deg']}&deg;",
                 f"{r['roll_deg']}&deg;",
                 f"{r['clr_mm']} mm<br>{r['clr_in']} in",
             ]

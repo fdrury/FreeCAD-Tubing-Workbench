@@ -62,6 +62,8 @@ class Cage:
                         "Default wall for new tubes").DefaultWallThickness = "0.120 in"
         obj.addProperty("App::PropertyLength", "DefaultBendRadius", "Cage",
                         "Default CLR for new tubes").DefaultBendRadius = "5.5 in"
+        obj.addProperty("App::PropertyLinkGlobal", "DefaultDie", "Cage",
+                        "Default bender die for new tubes; replaces DefaultBendRadius")
 
         obj.addProperty("App::PropertyEnumeration", "SymmetryMode", "Symmetry",
                         "None / Plane / MultiPlane")

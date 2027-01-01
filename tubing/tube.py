@@ -23,6 +23,7 @@ import FreeCAD
 import Part
 
 from tubing import bend as bend_mod
+from tubing import die as die_mod
 from tubing import path as path_mod
 from tubing.workbench import icon_path
 
@@ -51,9 +52,9 @@ class Tube:
                         "Centerline bend radius (CLR) used at sharp corners of the "
                         "Path; arcs in the Path keep their own radius"
                         ).BendRadius = "5.5 in"
-        obj.addProperty("App::PropertyFloatConstraint", "KFactor", "Bend",
-                        "Neutral-axis position 0..1 (0.5 = centerline)")
-        obj.KFactor = (0.5, 0.0, 1.0, 0.05)
+        obj.addProperty("App::PropertyLinkGlobal", "Die", "Tube",
+                        "Bender die. Sets BendRadius and, once calibrated, corrects "
+                        "cut length, marks and bender angles")
         obj.addProperty("App::PropertyString", "Material", "Tube",
                         "Material spec (DOM 1020, 4130, etc.)").Material = "DOM 1020"
 
@@ -72,6 +73,10 @@ class Tube:
         obj.Bends = []
         obj.Straights = []
 
+    def onChanged(self, obj, prop):
+        if prop == "Die" and hasattr(obj, "Die"):
+            obj.setEditorMode("BendRadius", 1 if obj.Die else 0)
+
     def execute(self, obj):
         # Clear first: a tube that fails must not keep an old shape or
         # length that no longer matches its properties.
@@ -85,6 +90,13 @@ class Tube:
             raise path_mod.PathError(f"{obj.Label}: no Path set")
         od = float(obj.OuterDiameter)
         wall = float(obj.WallThickness)
+        die = obj.Die
+        if die is not None:
+            if abs(float(die.TubeOD) - od) > 0.05:
+                raise ValueError(
+                    f"{obj.Label}: {die.Label} bends {float(die.TubeOD):.2f} mm tube, "
+                    f"but this tube is {od:.2f} mm")
+            obj.BendRadius = die.CenterlineRadius
         clr = float(obj.BendRadius)
         if not 0.0 < wall < od / 2.0:
             raise ValueError(
@@ -94,18 +106,21 @@ class Tube:
         for i, b in enumerate(layout.bends, 1):
             if b["clr_mm"] <= od / 2.0:
                 raise ValueError(f"{obj.Label}: bend {i} radius must be more than half the OD")
-            if abs(b["clr_mm"] - clr) > 0.01:
+            if abs(b["clr_mm"] - clr) > 0.05:
+                if die is not None:
+                    raise ValueError(
+                        f"{obj.Label}: bend {i} in the Path has a {b['clr_mm']:.2f} mm "
+                        f"radius, but {die.Label} bends {clr:.2f} mm")
                 FreeCAD.Console.PrintWarning(
                     f"{obj.Label}: bend {i} follows the Path's {b['clr_mm']:.2f} mm "
                     f"radius, not BendRadius ({clr:.2f} mm).\n")
 
-        cut = bend_mod.cut_length(layout.straights, layout.bends, clr, wall,
-                                  float(obj.KFactor))
+        cut = bend_mod.cut_length(layout.straights, layout.bends, die_mod.calibration(die))
         obj.Shape = _sweep(layout.wire, od / 2.0, od / 2.0 - wall)
         obj.Straights = layout.straights
         obj.Bends = layout.bends
         obj.BendTable = [
-            f"{row['index']}: {row['angle_deg']:.1f} deg at "
+            f"{row['index']}: {row['angle_deg']:.1f} deg, mark at "
             f"{row['distance_from_start_mm']:.1f} mm, roll {row['rotation_deg']:.1f} deg"
             for row in bender_rows(obj)
         ]
@@ -115,8 +130,7 @@ class Tube:
 def bender_rows(obj):
     """Per-bend instructions for a computed Tube; see bend.bender_template."""
     return bend_mod.bender_template(
-        obj.Bends, obj.Straights, clr=float(obj.BendRadius),
-        t=float(obj.WallThickness), k=float(obj.KFactor))
+        obj.Bends, obj.Straights, die_mod.calibration(obj.Die))
 
 
 def _sweep(wire, r_out, r_in):
@@ -160,6 +174,7 @@ def create(doc, path=None, name="Tube", cage=None):
         obj.OuterDiameter = cage.DefaultOuterDiameter
         obj.WallThickness = cage.DefaultWallThickness
         obj.BendRadius = cage.DefaultBendRadius
+        obj.Die = cage.DefaultDie
         cage.addObject(obj)
     obj.Path = path
     doc.recompute()

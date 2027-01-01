@@ -22,6 +22,7 @@ import os
 ICONS_DIR = os.path.join(os.path.dirname(__file__), "resources", "icons")
 
 TOOLBAR = [
+    "Tubing_CreateDie",
     "Tubing_CreateCage",
     "Tubing_CreateTube",
     "Tubing_ExportCutsheet",

@@ -37,7 +37,8 @@ or cutsheet output.
 - `tubing/path.py` turns a sketch or wire into straights and bends.
 - Commands that do not work yet stay in `UNFINISHED` in
   `tubing/workbench.py`, off the toolbar.
-- Bend math lives in `tubing/bend.py`. All angles in degrees at the
+- Bend math and die calibration live in `tubing/bend.py`; the method is
+  described in `docs/die-calibration.md`. All angles in degrees at the
   module boundary; convert to radians internally.
 - FreeCAD's command API uses PascalCase (`Activated`, `GetResources`,
   `IsActive`) — those names are framework-mandated, not optional.

@@ -4,7 +4,8 @@
   <description>
     Parametric tubing for roll cages, frames, and tubular structures.
     Bent tubes from a sketch or wire, with cut lengths, a cutsheet
-    export, and a printable bender sheet.
+    export, a printable bender sheet, and dies calibrated from one
+    test bend.
   </description>
   <version>0.0.1</version>
   <date>2026-05-21</date>

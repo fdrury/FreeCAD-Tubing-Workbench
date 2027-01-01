@@ -27,7 +27,7 @@ import FreeCAD
 import Part
 from FreeCAD import Vector as V
 
-from tubing import bend, cage, export, gusset, landing, path, tube
+from tubing import bend, cage, die, export, gusset, landing, path, tube
 
 CLR = 139.7
 ARC90 = math.pi / 2 * CLR
@@ -48,21 +48,70 @@ def filleted_l(a, b, r):
     ])
 
 
+def bend_test_piece(cut, mark, bender_angle, spring, stretch, offset, clr=CLR, od=44.45):
+    """What a real bender would do: the finished angle and both outside legs."""
+    angle = bender_angle / (1 + spring)
+    half = math.tan(math.radians(angle) / 2)
+    used = math.radians(angle) * clr * (1 - stretch)
+    start = mark + offset
+    return angle, start + (clr + od / 2) * half, cut - start - used + (clr + od / 2) * half
+
+
 class BendMath(unittest.TestCase):
-    def test_rejects_negative_angle_and_bad_k(self):
-        with self.assertRaises(ValueError):
-            bend.cut_length([200, 300], [{"angle_deg": -90}], CLR, 3)
-        for k in (-0.1, 1.1, float("nan")):
+    def test_rejects_bad_angle(self):
+        for angle in (-90, 0, 360):
             with self.assertRaises(ValueError):
-                bend.developed_length(90, CLR, 3, k)
+                bend.developed_length(angle, CLR)
 
     def test_marks(self):
-        bends = [{"angle_deg": 90}, {"angle_deg": 90, "rotation_deg": 45}]
-        rows = bend.bender_template(bends, [100, 200, 300], CLR, 3)
+        bends = [{"angle_deg": 90, "clr_mm": CLR},
+                 {"angle_deg": 90, "clr_mm": CLR, "rotation_deg": 45}]
+        rows = bend.bender_template(bends, [100, 200, 300])
         self.assertAlmostEqual(rows[0]["distance_from_start_mm"], 100)
         self.assertAlmostEqual(rows[1]["distance_from_start_mm"], 300 + ARC90)
         self.assertAlmostEqual(rows[1]["distance_from_end_mm"], 300 + ARC90)
         self.assertEqual([r["rotation_deg"] for r in rows], [0.0, 45])
+
+    def test_calibration_recovers_the_bender(self):
+        for mark, dial, truth in ((400, 93, (0.03, 0.04, 6.0)),
+                                  (380, 100, (0.05, 0.0, -25.0)),
+                                  (300, 90, (0.0, -0.01, 0.0))):
+            measured = bend_test_piece(900, mark, dial, *truth)
+            cal = bend.calibrate(44.45, CLR, 900, mark, dial, *measured)
+            for got, want in zip((cal.springback, cal.stretch, cal.mark_offset), truth):
+                self.assertAlmostEqual(got, want, 9)
+
+    def test_calibration_by_hand(self):
+        """The worked example in docs/die-calibration.md."""
+        cal = bend.calibrate(44.45, CLR, 900, 400, 93, 90, 568, 445)
+        self.assertAlmostEqual(cal.springback * 100, 3.33, 2)
+        self.assertAlmostEqual(cal.stretch * 100, 3.91, 2)
+        self.assertAlmostEqual(cal.mark_offset, 6.1, 1)
+
+    def test_calibrated_tube_comes_out_right(self):
+        """Bend a tube from its sheet on the simulated bender and measure it."""
+        truth = (0.03, 0.04, 6.0)
+        cal = bend.calibrate(44.45, CLR, 900, 400, 93, *bend_test_piece(900, 400, 93, *truth))
+        for angle in (30, 90, 120):
+            bends = [{"angle_deg": angle, "clr_mm": CLR}]
+            row = bend.bender_template(bends, [250, 350], cal)[0]
+            got, leg_a, leg_b = bend_test_piece(
+                bend.cut_length([250, 350], bends, cal), row["distance_from_start_mm"],
+                row["bender_angle_deg"], *truth)
+            corner = (CLR + 44.45 / 2) * math.tan(math.radians(angle) / 2)
+            self.assertAlmostEqual(got, angle, 9)
+            self.assertAlmostEqual(leg_a, 250 + corner, 9)
+            self.assertAlmostEqual(leg_b, 350 + corner, 9)
+
+    def test_calibration_rejects_slips(self):
+        good = dict(od=44.45, clr=CLR, cut_length_mm=900, mark_mm=400, bender_angle=93,
+                    finished_angle=90, leg_a_mm=568, leg_b_mm=445)
+        for name, value, text in (("finished_angle", 45, "close to 90"),
+                                  ("bender_angle", 45, "springback"),
+                                  ("leg_a_mm", 468, "stretch"),
+                                  ("cut_length_mm", 35.4, "stretch")):
+            with self.assertRaisesRegex(ValueError, text):
+                bend.calibrate(**{**good, name: value})
 
 
 class Paths(unittest.TestCase):
@@ -236,11 +285,69 @@ class Objects(unittest.TestCase):
         self.assertEqual([float(x) for x in (t.OuterDiameter, t.WallThickness, t.BendRadius)],
                          [38.1, 2.4, 110.0])
 
+    def die(self):
+        d = die.create(self.doc)
+        for name, value in (("TestCutLength", 900), ("TestMark", 400), ("TestBenderAngle", 93),
+                            ("TestFinishedAngle", 90), ("TestLegA", 568), ("TestLegB", 445)):
+            self.assertFalse(d.Calibrated)
+            setattr(d, name, value)
+            self.doc.recompute()
+        self.assertTrue(d.isValid() and d.Calibrated)
+        return d
+
+    def test_die_corrects_the_tube_but_not_its_shape(self):
+        t = self.l_tube()
+        volume, length = t.Shape.Volume, float(t.DevelopedLength)
+        t.Die = d = self.die()
+        self.doc.recompute()
+        self.assertAlmostEqual(t.Shape.Volume, volume, 3)
+        self.assertAlmostEqual(float(t.DevelopedLength), length - 8.59, 2)
+        row = export.bender_sheet_rows([t])[0]
+        self.assertEqual((row["mark_from_start_mm"], row["bender_angle_deg"],
+                          row["finished_angle_deg"], row["calibrated_die"]),
+                         ("354.2", "93.0", "90.0", "Die"))
+        d.CenterlineRadius = 145
+        self.doc.recompute()
+        self.assertAlmostEqual(t.Bends[0]["clr_mm"], 145, 6)
+
+    def test_bad_die_blocks_export(self):
+        t = self.l_tube()
+        t.Die = d = self.die()
+        self.doc.recompute()
+        d.TestLegA = 300
+        self.doc.recompute()
+        self.assertFalse(d.isValid() or d.Calibrated)
+        with self.assertRaisesRegex(export.ExportError, "because of Die"):
+            export.cutsheet_rows([t])
+        d.TestLegA = 568
+        self.doc.recompute()
+        self.assertEqual(len(export.cutsheet_rows([t])), 1)
+
+    def test_die_must_match_the_tube(self):
+        t = self.l_tube()
+        t.Die = self.die()
+        t.OuterDiameter = 38.1
+        self.assert_failed(t)
+        t = tube.create(self.doc, path=self.path(shape=filleted_l(500, 400, 100)))
+        self.assertTrue(t.isValid())
+        t.Die = self.die()
+        self.assert_failed(t)
+
+    def test_mark_off_the_tube_blocks_export(self):
+        t = tube.create(self.doc, path=self.path((0, 0, 0), (142, 0, 0), (142, 400, 0)))
+        export.bender_sheet_rows([t])
+        t.Die = self.die()
+        self.doc.recompute()
+        with self.assertRaisesRegex(export.ExportError, "falls off"):
+            export.bender_sheet_rows([t])
+
     def test_save_and_reopen(self):
         def outputs(t):
             return float(t.DevelopedLength), list(t.BendTable), t.Bends, t.Straights
 
-        before = outputs(self.l_tube(cage=cage.create(self.doc)))
+        c = cage.create(self.doc)
+        c.DefaultDie = self.die()
+        before = outputs(self.l_tube(cage=c))
         with tempfile.TemporaryDirectory() as folder:
             name = os.path.join(folder, "t.FCStd")
             self.doc.saveAs(name)
@@ -248,9 +355,10 @@ class Objects(unittest.TestCase):
             self.doc = FreeCAD.openDocument(name)
             t = self.doc.Tube
             self.assertEqual(before, outputs(t))
-            t.BendRadius = 100
+            self.assertTrue(t.Die.Calibrated)
+            t.Die.CenterlineRadius = 138
             self.doc.recompute()
-            self.assertAlmostEqual(t.Bends[0]["clr_mm"], 100, 6)
+            self.assertAlmostEqual(t.Bends[0]["clr_mm"], 138, 6)
 
     def test_unfinished_objects_fail_visibly(self):
         a, b = self.l_tube(), self.l_tube()
@@ -283,6 +391,7 @@ class Objects(unittest.TestCase):
                 text = f.read()
             self.assertIn("Main &lt;hoop&gt; \u00e9", text)
             self.assertIn("360.3 mm", text)
+            self.assertIn("NOT CALIBRATED", text)
 
         with self.assertRaisesRegex(export.ExportError, "no bends"):
             export.bender_sheet_rows([straight])
